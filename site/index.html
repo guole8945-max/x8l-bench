@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' https://api.github.com; img-src data:; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="robots" content="noindex"><meta name="referrer" content="no-referrer">
+<title>台架测试</title>
+<style>
+:root{--bg:#f4f5f6;--card:#fff;--ink:#16191d;--mut:#5b6470;--line:#d6dade;--act:#0b5cad;--ok:#17703a;--bad:#b3261e;--warn:#8a5a00;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#121417;--card:#1c2025;--ink:#eceff2;--mut:#a3adb8;--line:#363d45;--act:#7db8f5;--ok:#6fcf8e;--bad:#ff8a80;--warn:#f0c060;color-scheme:dark}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,"Noto Sans CJK SC","Microsoft YaHei",sans-serif;padding-bottom:130px}
+main,header{max-width:900px;margin:0 auto;padding:12px 16px}
+header{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:baseline}header b{font-size:20px}header span{color:var(--mut);font-size:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px 20px;margin-bottom:14px}
+#now{border-width:2px;border-color:var(--act)}#now.bad{border-color:var(--bad)}#now.run{border-color:var(--warn)}
+#title{font-size:26px;line-height:1.35;font-weight:700;margin:0 0 6px}#body{font-size:18px}#body p{margin:6px 0}#body ul{margin:4px 0 8px;padding-left:1.3em}
+#body h3{font-size:16px;margin:12px 0 2px}h3.no{color:var(--bad)}h3.fix{color:var(--warn)}
+#keys{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px}
+button{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--mut);border-radius:8px;padding:10px 16px;cursor:pointer;min-height:44px}
+button:focus-visible{outline:3px solid var(--act);outline-offset:2px}
+button.p{background:var(--act);border-color:var(--act);color:var(--bg);font-weight:700}
+kbd{font:600 13px ui-monospace,monospace;border:1px solid currentColor;border-radius:4px;padding:1px 6px;margin-right:8px}
+#stop{position:fixed;left:0;right:0;bottom:0;width:100%;height:104px;border:0;border-radius:0;background:#b3261e;color:#fff;font-size:28px;font-weight:800}#stop[hidden]{display:none}
+#air{display:grid;grid-template-columns:1fr 1fr;gap:12px}.m{border:1px solid var(--line);border-radius:8px;padding:10px 14px;font-variant-numeric:tabular-nums}
+.m.on{border:2px solid var(--warn);padding:9px 13px}.m.off{opacity:.5}.m .r{font-size:30px;font-weight:700;line-height:1.2}.m small{color:var(--mut)}.m .s{font-weight:600}
+.nose{grid-column:1/3;text-align:center;color:var(--mut);font-size:14px}.ok{color:var(--ok)}.er{color:var(--bad)}.wa{color:var(--warn)}
+.opt{display:flex;flex-wrap:wrap;gap:8px 20px;margin-top:10px}label{cursor:pointer;padding:4px 0}input[type=text],input[type=password]{font:inherit;width:100%;padding:8px;border:1px solid var(--mut);border-radius:6px;background:var(--bg);color:var(--ink)}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;max-height:260px;overflow:auto;margin:6px 0}code{font-family:ui-monospace,monospace;overflow-wrap:anywhere}summary{cursor:pointer}
+</style></head><body>
+<header><b>台架测试</b><span id="ver"></span><span id="link">飞控：未连接</span></header>
+<main>
+<section class="card" id="now"><h1 id="title" aria-live="assertive"></h1><div id="body"></div><div id="keys"></div></section>
+<section class="card"><div id="air"></div></section>
+<details class="card"><summary>过程记录</summary><pre id="log"></pre></details>
+<details class="card" id="cfg"><summary>日志上传设置（只需做一次，可以不设）</summary>
+<p>不设置也能用：结束时日志会存成文件，再用电脑上的 <code>x8l-upload</code> 上传。设置以后，按回车就直接上传。</p>
+<p><label>日志仓库（账号/仓库名）<input type="text" id="repo" autocomplete="off" spellcheck="false"></label></p>
+<p><label>GitHub 令牌（只给这一个仓库的 Contents 读写权限）<input type="password" id="tok" autocomplete="off"></label></p>
+<p>令牌只存在这台电脑的这个浏览器里，只发给 api.github.com。公用电脑不要填。</p>
+<button id="savecfg">保存</button> <button id="clrcfg">清除令牌</button> <span id="cfgmsg"></span></details>
+</main><button id="stop" hidden><kbd>空格</kbd>立即停止电机</button>
+<script>
+'use strict';
+const VER='0.1.0';
+/* ---------- 常量：改动前请看 README 的“安全设计” ---------- */
+const HOLD_S=0.7,          // 每条指令在飞控里的有效时间。网页没了，飞控到时间自己停电机（飞控自带上限 3 秒）
+      SEND_MS=200,         // 重发间隔
+      MAX_V=0.20,          // 网页允许的最大油门
+      ONE_S=6, ALL_S=20,   // 单个 / 四个一起 转多久
+      MAX_A=15, MAX_RPM=4000;
+const M=[{n:1,pos:'右前',dir:'顺时针'},{n:2,pos:'右后',dir:'逆时针'},{n:3,pos:'左后',dir:'顺时针'},{n:4,pos:'左前',dir:'逆时针'}];
+const $=i=>document.getElementById(i), sleep=ms=>new Promise(r=>setTimeout(r,ms)), now=()=>performance.now();
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const two=n=>String(n).padStart(2,'0'), d0=new Date(), T0=now();
+const hms=()=>{const d=new Date();return [d.getHours(),d.getMinutes(),d.getSeconds()].map(two).join(':')};
+$('ver').textContent='版本 v'+VER;
+const LOG=[],RAW=[];
+function log(s){const l=hms()+' '+s;LOG.push(l);$('log').textContent+=l+'\n';$('log').scrollTop=1e9}
+
+/* ---------- 声音 ---------- */
+let AC=null,beepT=0;
+function audio(){try{AC=AC||new AudioContext();AC.resume()}catch{}}
+function tone(f,at,d){if(!AC)return;const o=AC.createOscillator(),g=AC.createGain(),t=AC.currentTime+at;o.frequency.value=f;g.gain.setValueAtTime(.0001,t);g.gain.exponentialRampToValueAtTime(.35,t+.02);g.gain.exponentialRampToValueAtTime(.0001,t+d);o.connect(g).connect(AC.destination);o.start(t);o.stop(t+d+.02)}
+const snd={ask(){tone(660,0,.18);tone(880,.2,.3)},bad(){tone(330,0,.25);tone(260,.3,.25);tone(330,.6,.4)},tick(){tone(880,0,.08)},ok(){tone(523,0,.15);tone(659,.16,.15);tone(784,.32,.35)}};
+function callUser(k){clearInterval(beepT);snd[k]();let n=0;beepT=setInterval(()=>{if(++n>3)clearInterval(beepT);else snd[k]()},10000)}   // 没人理就每 10 秒再响，共 3 次
+
+/* ---------- 提示与按键。键：回车=好了 Esc=不好 空格=停电机 Delete=不上传 ---------- */
+let pending=null;
+const KEYN={Enter:'回车',Escape:'Esc',Delete:'Delete',KeyR:'R'};
+function show(title,html,cls){$('title').textContent=title;$('body').innerHTML=html||'';$('now').className='card '+(cls||'');$('keys').textContent=''}
+function ask(title,html,opts,{cls='',sound='ask'}={}){
+  show(title,html,cls);if(sound)callUser(sound);
+  return new Promise(res=>{
+    const t=now();pending={t,opts,done(v){if(!pending||now()-t<350)return;pending=null;clearInterval(beepT);log('你选择：'+opts.find(o=>o[0]===v)[1]);res(v)}};
+    opts.forEach(([k,txt],i)=>{const b=document.createElement('button');if(!i)b.className='p';b.innerHTML='<kbd>'+(KEYN[k]||k.replace('Digit',''))+'</kbd>'+esc(txt);b.onclick=()=>{audio();pending&&pending.done(k)};$('keys').append(b)})});
+}
+addEventListener('keydown',e=>{
+  const typing=/^INPUT$/.test(e.target.tagName)&&/text|password/.test(e.target.type);
+  if(spin){                                        // 电机在转：只有空格有效
+    if(e.code==='Space')abort('你按了空格');
+    e.preventDefault();e.stopPropagation();return}
+  if(typing)return;
+  const k=e.code==='NumpadEnter'?'Enter':e.code==='NumpadDecimal'&&e.key==='Delete'?'Delete':e.code.replace('Numpad','Digit');
+  if(e.code==='Space'&&pending){e.preventDefault();return}     // 停止键连按不会误触按钮
+  if(k==='Enter'&&/^(SUMMARY|BUTTON)$/.test(e.target.tagName)&&!$('keys').contains(e.target))return;
+  if(pending&&pending.opts.some(o=>o[0]===k)){e.preventDefault();if(!e.repeat){audio();pending.done(k)}}
+},true);
+addEventListener('keyup',e=>{if(e.code==='Space'&&e.target.tagName==='BUTTON')e.preventDefault()},true);
+
+/* ---------- MAVLink ---------- */
+const EX={0:50,20:214,22:220,76:152,77:143,148:178,253:83,290:251,291:10};
+function crc(b,s,e,x){let c=0xffff;const a=v=>{let t=(v^c)&255;t=(t^(t<<4))&255;c=((c>>8)^(t<<8)^(t<<3)^(t>>4))&0xffff};for(let i=s;i<e;i++)a(b[i]);a(x);return c}
+let seq=0;
+function pack(id,p){let n=p.length;while(n>1&&!p[n-1])n--;const b=new Uint8Array(12+n);b.set([0xfd,n,0,0,seq++&255,255,190,id&255,id>>8&255,id>>16&255]);b.set(p.subarray(0,n),10);const c=crc(b,1,10+n,EX[id]);b[10+n]=c&255;b[11+n]=c>>8;return b}
+const buf=n=>{const a=new Uint8Array(n);return[a,new DataView(a.buffer)]};
+const mHB=()=>{const[a]=buf(9);a[4]=6;a[5]=8;a[7]=4;a[8]=3;return pack(0,a)};
+function mCmd(cmd,p){const[a,v]=buf(33);p.forEach((x,i)=>v.setFloat32(i*4,x,true));v.setUint16(28,cmd,true);a[30]=fc.sys;a[31]=1;return pack(76,a)}
+function mParam(n){const[a,v]=buf(20);v.setInt16(0,-1,true);a[2]=fc.sys;a[3]=1;for(let i=0;i<n.length;i++)a[4+i]=n.charCodeAt(i);return pack(20,a)}
+/* 310 = MAV_CMD_ACTUATOR_TEST。飞控解锁时会拒绝；不需要解锁 */
+const mRun=(m,v)=>mCmd(310,[Math.min(v,MAX_V),HOLD_S,0,0,m,0,0]), mOff=m=>mCmd(310,[NaN,0,0,0,m,0,0]);
+
+const fc={};
+function resetFc(){Object.assign(fc,{sys:0,hb:0,armed:false,rpm:[0,0,0,0],volt:[0,0,0,0],amp:[0,0,0,0],temp:[0,0,0,0],online:0,tS:0,tI:0,par:{},ver:'',ack:null})}
+resetFc();
+let rx=new Uint8Array(0);
+function feed(d){
+  const b=new Uint8Array(rx.length+d.length);b.set(rx);b.set(d,rx.length);let i=0;
+  while(i<b.length){
+    const v2=b[i]===0xfd;if(!v2&&b[i]!==0xfe){i++;continue}
+    const h=v2?10:6;if(i+h>b.length)break;
+    const n=b[i+1],id=v2?b[i+7]|b[i+8]<<8|b[i+9]<<16:b[i+5],end=i+h+n+2;
+    if(!(id in EX)){i++;continue}
+    if(end>b.length)break;
+    if(crc(b,i+1,i+h+n,EX[id])!==(b[end-2]|b[end-1]<<8)){i++;continue}
+    const p=new Uint8Array(255);p.set(b.subarray(i+h,i+h+n));
+    onMsg(id,v2?b[i+5]:b[i+3],v2?b[i+6]:b[i+4],p,new DataView(p.buffer));
+    i=end+(v2&&b[i+2]&1?13:0);
+  }
+  rx=b.slice(i);
+}
+const str=(p,a,n)=>{const s=p.subarray(a,a+n),z=s.indexOf(0);return new TextDecoder().decode(z<0?s:s.subarray(0,z))};
+function onMsg(id,sys,comp,p,v){
+  if(id===0){if(comp!==1||p[5]!==12||(fc.sys&&fc.sys!==sys))return;fc.sys=sys;fc.hb=now();const a=!!(p[6]&128);if(a&&!fc.armed)log('飞控变为：已解锁');fc.armed=a;if(a&&spin)abort('飞控被解锁了');return}
+  if(!fc.sys||sys!==fc.sys)return;
+  if(id===253){log('飞控消息：'+str(p,1,50));return}
+  if(comp!==1)return;
+  if(id===291&&p[56]===0){for(let k=0;k<4;k++){fc.rpm[k]=v.getInt32(8+k*4,true);fc.volt[k]=v.getFloat32(24+k*4,true);fc.amp[k]=v.getFloat32(40+k*4,true)}fc.tS=now();sample();draw()}
+  else if(id===290&&p[42]===0){for(let k=0;k<4;k++)fc.temp[k]=v.getInt16(34+k*2,true)/100;fc.online=p[45];fc.tI=now();draw()}
+  else if(id===22){const f=v.getFloat32(0,true);fc.par[str(p,8,16)]=p[24]===9?f:v.getInt32(0,true)}
+  else if(id===77&&v.getUint16(0,true)===310){fc.ack=now();if(p[2]&&p[2]!==5&&spin)abort(p[2]===2?'飞控拒绝了电机测试（可能已解锁，或参数 COM_MOT_TEST_EN 不是 1）':'飞控没有接受电机测试指令（代码 '+p[2]+'）')}
+  else if(id===148){fc.ver=[...p.subarray(36,44)].reverse().map(x=>x.toString(16).padStart(2,'0')).join('')}
+}
+
+/* ---------- 串口 ---------- */
+let port=null,writer=null,reader=null,busy=0,hbT=0;
+function tx(b,must){if(!writer||(busy>2&&!must))return false;busy++;writer.write(b).then(()=>{busy--},()=>{busy--;gone('写入失败')});return true}
+function gone(why){if(!port)return;const p=port,w=writer;port=null;writer=null;clearInterval(hbT);log('USB 断开：'+why);$('link').textContent='飞控：未连接';if(spin)abort('USB 断开了');shut(p,w)}
+async function shut(p,w){try{await reader.cancel()}catch{}try{w.releaseLock()}catch{}try{await p.close()}catch{}}
+async function openPort(all){
+  let p=null;if(!all){const g=(await navigator.serial.getPorts()).filter(x=>x.getInfo().usbVendorId===0x26ac);if(g.length===1)p=g[0]}
+  p=p||await navigator.serial.requestPort(all?{}:{filters:[{usbVendorId:0x26ac}]});
+  await p.open({baudRate:57600,bufferSize:65536});resetFc();rx=new Uint8Array(0);busy=0;port=p;writer=p.writable.getWriter();
+  (async()=>{try{while(port===p&&p.readable){reader=p.readable.getReader();try{for(;;){const{value,done}=await reader.read();if(done)break;feed(value)}}finally{reader.releaseLock()}if(port===p)await sleep(20)}}catch(e){if(port===p)gone(e.name||'读取失败')}})();
+  tx(mHB());hbT=setInterval(()=>{tx(mHB());if(fc.hb&&now()-fc.hb>4000&&spin)abort('飞控 4 秒没有应答')},1000);
+}
+async function closePort(){if(!port)return;const p=port,w=writer;port=null;writer=null;clearInterval(hbT);await shut(p,w);$('link').textContent='飞控：已断开（可以打开 Chart）'}
+if(navigator.serial)navigator.serial.addEventListener('disconnect',e=>{if(port&&(e.target===port||e.port===port))gone('设备拔出')});
+async function until(f,ms){const t=now();while(now()-t<ms){if(f())return true;await sleep(50)}return !!f()}
+
+/* ---------- 转动 ---------- */
+let spin=null;
+function send(){                                   // 每次只在上一批已经写出去时才发，绝不积压
+  if(!spin)return;const t=now();
+  if(spin.sent&&t-spin.sent>HOLD_S*1000)return abort(busy?'USB 写不出去':'网页卡顿，飞控已自己停电机');   // 停过就不再自动续转
+  if(busy)return;
+  if(spin.sent)spin.gap=Math.max(spin.gap,t-spin.sent);spin.sent=t;
+  for(const m of spin.ms)tx(mRun(m,spin.v),true);
+}
+function off(){for(const m of[1,2,3,4])tx(mOff(m),true)}
+function abort(why){if(!spin)return;const s=spin;spin=null;clearInterval(s.iv);off();setTimeout(off,100);setTimeout(off,250);$('stop').hidden=true;log('停止：'+why);s.end({why})}
+function sample(){
+  const t=now();RAW.push([((t-T0)/1000).toFixed(2),spin?spin.ms.join('+'):'-',...fc.rpm,...fc.amp.map(x=>x.toFixed(2)),...fc.volt.map(x=>x.toFixed(1))].join(','));
+  if(!spin)return;spin.smp.push([t-spin.t0,...fc.rpm]);
+  for(let k=0;k<4;k++){if(fc.amp[k]>MAX_A)spin.hiA++;if(Math.abs(fc.rpm[k])>MAX_RPM)spin.hiR++}
+  if(spin.hiA>2)abort('电流超过 '+MAX_A+'A');else if(spin.hiR>2)abort('转速超过 '+MAX_RPM+' 转');
+}
+function run(ms,v,secs){
+  log('开始：电机 '+ms.join('、')+'，油门 '+Math.round(v*100)+'%，'+secs+' 秒');
+  return new Promise(res=>{
+    spin={ms,v,t0:now(),sent:0,gap:0,smp:[],hiA:0,hiR:0,end:r=>res({...r,s})};const s=spin;$('stop').hidden=false;$('stop').focus();
+    send();s.iv=setInterval(()=>{
+      const t=now(),e=t-s.t0;send();if(spin!==s)return;
+      if(t-fc.tS>1200)return abort('超过 1.2 秒没有收到转速');
+      if(e>1500&&t-(fc.ack||0)>1200)return abort('飞控没有回答电机指令');
+      for(const m of ms)if(fc.tI&&!(fc.online>>(m-1)&1))return abort('电机 '+m+' 的电调掉线');
+      if(e>4000&&ms.some(m=>!s.smp.some(x=>Math.abs(x[m])>500)))return abort('4 秒内没有转起来：电机 '+ms.filter(m=>!s.smp.some(x=>Math.abs(x[m])>500)).join('、'));
+      if(e>secs*1000){spin=null;clearInterval(s.iv);off();setTimeout(off,100);$('stop').hidden=true;log('到时间，停止');res({why:null,s})}
+      else $('body').innerHTML='<p>还有 '+Math.ceil(secs-e/1000)+' 秒。请看转向，听声音。</p><p>有任何不对，按<b>空格</b>。此时别的键都不起作用。</p>';
+    },SEND_MS);
+  });
+}
+const med=a=>{const b=[...a].sort((x,y)=>x-y);return b[b.length>>1]||0};
+function judge(r,ms){                              // 每个电机：起转时间、稳定转速、中途掉速；别的电机有没有动
+  const o={};for(const m of ms){const q=r.s.smp.map(x=>[x[0],Math.abs(x[m])]),f=q.find(x=>x[1]>500),st=f?q.filter(x=>x[0]>f[0]+1500).map(x=>x[1]):[],md=med(st);
+    o[m]={start:f?+(f[0]/1000).toFixed(1):null,rpm:md,min:st.length?Math.min(...st):0,max:st.length?Math.max(...st):0,dip:st.filter(x=>x<md*.85).length,why:r.why}}
+  const oth=[1,2,3,4].filter(m=>!ms.includes(m)&&r.s.smp.filter(x=>Math.abs(x[m])>300).length>1);
+  return{o,oth,gap:Math.round(r.s.gap)};
+}
+const txt=(m,x)=>'电机 '+m+'（'+M[m-1].pos+'）'+(x.start===null?'没有转起来':'约 '+x.start+' 秒转起来，'+(x.rpm?'稳定 '+x.rpm+' 转（'+x.min+'～'+x.max+'）'+(x.dip?'，中途掉速 '+x.dip+' 次采样':''):'时间太短，没有稳定数据'))+(x.why?'。提前停止：'+x.why:'');
+
+/* 网页看不见、失去键盘、要关闭：立刻停。就算这里没执行，飞控也会在 HOLD_S 秒后自己停 */
+document.addEventListener('visibilitychange',()=>{if(document.hidden)abort('网页被切到后台')});
+addEventListener('blur',()=>abort('点到了别的窗口，空格键会失效'));
+addEventListener('pagehide',()=>abort('网页关闭'));
+$('stop').addEventListener('pointerdown',()=>abort('你按了停止按钮'));$('stop').onclick=()=>abort('你按了停止按钮');
+
+/* ---------- 画面 ---------- */
+const sel=new Set([1,2,3,4,'all']);let level=.15,res={},idle=true;
+function draw(){
+  const live=port&&now()-fc.tS<2000;
+  if(port&&fc.sys)$('link').textContent='飞控：已连接，'+(fc.armed?'已解锁':'已上锁');
+  $('air').innerHTML='<div class="nose">↑ 机头（从上往下看）</div>'+[4,1,3,2].map(m=>{const i=m-1,on=spin&&spin.ms.includes(m),c=M[i],r=res[m];
+    return '<div class="m '+(on?'on':'')+(sel.has(m)||sel.has('all')?'':' off')+'"><div>电机 '+m+' '+c.pos+' <small>'+c.dir+'</small></div><div class="r">'+(live?Math.abs(fc.rpm[i]):'—')+' <small>转/分</small></div><small>'+(live?fc.volt[i].toFixed(1)+'V　'+fc.amp[i].toFixed(1)+'A　'+fc.temp[i].toFixed(0)+'℃':'没有数据')+'</small><div class="s '+(r?r.ok?'ok':'er':'')+'">'+(r?esc(r.t):'')+'</div></div>'}).join('');
+}
+
+/* ---------- 流程 ---------- */
+const LI=a=>'<ul>'+a.map(x=>'<li>'+x+'</li>').join('')+'</ul>';
+const REDO='<p>“全断电”指动力电和 USB 都拔掉。这里<b>不要</b>全断电，只按上面写的做。</p>';
+async function connect(){
+  for(let all=false;;){
+    show('正在连接飞控…','<p>如果弹出窗口，请选 PX4 那一行，再点“连接”。</p>');
+    let err='';
+    try{await openPort(all)}catch(e){err=e.name==='NotFoundError'?'没有选择串口。':e.name==='NetworkError'||e.name==='InvalidStateError'?'串口打不开，多半是被别的程序占用，或没有权限。':'连接失败：'+e.message}
+    if(!err){if(await until(()=>fc.sys,12000)){tx(mCmd(512,[148,0,0,0,0,0,0]),true);for(const n of['COM_MOT_TEST_EN','THR_MDL_FAC','UAVCAN_EC_MIN1','UAVCAN_EC_MAX1','UAVCAN_PUB_ARM'])for(let k=0;k<3&&!(n in fc.par);k++){tx(mParam(n),true);await until(()=>n in fc.par,400)}log('已连接飞控，固件 '+(fc.ver||'未知')+'，参数 '+JSON.stringify(fc.par));return true}
+      err='串口打开了，但 12 秒没有收到飞控的数据。';await closePort()}
+    log(err);
+    const k=await ask('没有连上飞控','<p>'+esc(err)+'</p><p>请依次检查：</p>'+LI(['Chart 或 QGC 已经完全退出；其他测试脚本也已停止。','飞控的 USB 插在这台电脑上，刚上电要等 15 秒。','还不行：拔下 USB 等 5 秒再插回（动力电不用断）。','仍打不开：在终端运行 <code>sudo usermod -aG dialout $USER</code>，然后注销再登录。浏览器不能是 snap 版 Chromium。']),[['Enter','检查好了，再连一次'],['KeyR','列表是空的，显示全部串口'],['Escape','结束']],{cls:'bad',sound:'bad'});
+    if(k==='Escape')return false;all=k==='KeyR';
+  }
+}
+async function ready(){                            // 每次转之前都查
+  for(;;){
+    if(!port&&!await connect())return false;
+    show('正在检查飞控和电调…','');
+    const t0=now();await until(()=>fc.hb>t0&&now()-fc.tS<1000&&now()-fc.tI<1500&&(fc.online&15)===15&&fc.volt.every(v=>v>18),4000);
+    let t='',h='';
+    if(fc.hb<t0){t='飞控没有应答';h='<p>拔下 USB 等 5 秒再插回（动力电不用断），等 15 秒。</p>';await closePort()}
+    else if(fc.armed){t='飞控是解锁状态，不能测试';h='<p>请用遥控器<b>上锁</b>。</p>'}
+    else if(fc.par.COM_MOT_TEST_EN===0){t='飞控关掉了电机测试';h='<p>请在 Chart 里把参数 <code>COM_MOT_TEST_EN</code> 改为 1，退出 Chart，再回到这里。</p>'}
+    else if(now()-fc.tS>1500||(fc.online&15)!==15){const x=M.filter(m=>!(fc.online>>(m.n-1)&1)||now()-fc.tS>1500).map(m=>m.n+' '+m.pos);t='电调没有全部在线';h='<p>没有数据：电机 '+x.join('、')+'。</p><p>请接通<b>动力电</b>，USB 保持插着，等 10 秒。</p><p>如果动力电本来就接着：只断动力电 10 秒再接通，USB 不拔。</p>'}
+    else if(!fc.volt.every(v=>v>18)){t='动力电电压太低';h='<p>现在是 '+fc.volt.map(v=>v.toFixed(1)).join(' / ')+'V，需要 18V 以上。请换电池或调高电源。</p>'}
+    else{fc.sys&&draw();
+      if(await until(()=>fc.rpm.every(r=>Math.abs(r)<100),15000))return true;
+      t='还有电机在转';h='<p>转速：'+fc.rpm.join(' / ')+'。</p><p>请<b>不要靠近</b>。可能是另一个程序在控制电机，或电机被风吹动。等它停下；一直不停就<b>只断动力电（USB 不拔）</b>。</p>'}
+    log('检查没有通过：'+t);
+    if(await ask(t,h,[['Enter','处理好了，重新检查'],['Escape','结束']],{cls:'bad',sound:'bad'})==='Escape')return false;
+  }
+}
+async function step(ms){                           // 一次转动，返回 false = 结束测试
+  const all=ms.length>1,name=all?'四个电机一起转':'电机 '+ms[0]+'（'+M[ms[0]-1].pos+'）',key=all?'all':ms[0];
+  for(;;){
+    if(!await ready())return false;
+    for(let i=3;i;i--){show(name+'：'+i+' 秒后开始','<p>手和工具离开所有电机。</p><p>现在按<b>空格</b>可以取消。</p>','run');snd.tick();
+      if(await cancelled(1000)){log('倒数时取消');if(await ask('已取消，电机没有转','',[['Enter','重新开始这一步'],['Escape','结束测试']],{cls:'bad'})==='Escape')return false;i=4}}
+    if(fc.armed||!port||document.hidden||!document.hasFocus()){log('开始前条件变化，重新检查');if(await ask('没有开始','<p>倒数时窗口失去了焦点，或飞控状态变了。请点一下这个网页。</p>',[['Enter','重新开始这一步'],['Escape','结束测试']],{cls:'bad',sound:'bad'})==='Escape')return false;continue}
+    show(name+'正在转','','run');
+    const r=await run(ms,level,all?ALL_S:ONE_S),j=judge(r,ms);R.push({key,name,r:j});
+    for(const m of ms){log(txt(m,j.o[m]))}if(j.oth.length)log('⚠️ 不该转的电机也转了：'+j.oth.join('、'));log('网页两次发指令的最大间隔 '+j.gap+' 毫秒');
+    const good=!r.why&&!j.oth.length&&ms.every(m=>!j.o[m].dip);
+    for(const m of ms)if(!all||!res[m]||res[m].ok)res[m]={ok:good,t:good?'数据正常':r.why?'提前停止':j.o[m].dip?'中途掉速':j.oth.length?'别的电机也转了':'一起转时异常'};
+    draw();
+    const info=LI(ms.map(m=>esc(txt(m,j.o[m]))).concat(j.oth.length?['<b class="er">不该转的电机也转了：'+j.oth.join('、')+'</b>']:[]));
+    if(r.why){
+      const k=await ask('已停止：'+r.why,info+'<p>'+(port?'停止指令已经发给飞控。':'停止指令发不出去，飞控会在 '+HOLD_S+' 秒内自己停电机。')+'请看一眼电机：它会惯性转几秒。</p><p>如果一直不停：<b>只断动力电（USB 不拔）</b>，不要用手碰。</p>'+(port?'':'<p>USB 断开：把 USB 插回，等 15 秒，再按回车。</p>'),[['Enter','处理好了，重做这一步'],['Escape','结束测试']],{cls:'bad',sound:'bad'});
+      if(k==='Escape')return false;continue}
+    const k=await ask(all?'四个都转得正常吗？':'从上往下看，是'+M[ms[0]-1].dir+'吗？声音正常吗？',info,[['Enter','正常'],['Escape','不正常'],['KeyR','没看清，再转一次']]);
+    if(k==='KeyR')continue;
+    if(k==='Enter'){R.at(-1).user='正常';if(!good){/* 数据有异常时仍保留异常 */}return true}
+    const w=await ask('哪里不正常？','',[['Digit1','没有转'],['Digit2','方向反了'],['Digit3','抖动或声音不对'],['Digit4','别的电机也转了'],['Digit5','其他']],{sound:null});
+    const n={Digit1:'没有转',Digit2:'方向反了',Digit3:'抖动或声音不对',Digit4:'别的电机也转了',Digit5:'其他'}[w];R.at(-1).user=n;for(const m of ms)res[m]={ok:false,t:'你反馈：'+n};draw();
+    if(await ask('已记下：'+n,'<p>要继续测下一项吗？</p>',[['Enter','继续'],['Escape','结束测试']],{sound:null})==='Escape')return false;
+    return true;
+  }
+}
+function cancelled(ms){return new Promise(r=>{const f=e=>{if(e.code==='Space'){e.preventDefault();end(true)}},h=()=>{end(true)},end=v=>{clearTimeout(t);removeEventListener('keydown',f,true);$('stop').hidden=true;$('stop').removeEventListener('pointerdown',h);r(v)},t=setTimeout(end,ms,false);addEventListener('keydown',f,true);$('stop').hidden=false;$('stop').addEventListener('pointerdown',h)})}
+let R=[];
+function report(){
+  const f='web_motor_'+d0.getFullYear()+two(d0.getMonth()+1)+two(d0.getDate())+'_'+hms().replace(/:/g,'')+'.txt';
+  const s=['台架网页 电机运转测试 v'+VER,'时间 '+d0.toLocaleString('zh-CN')+'，飞控固件 '+(fc.ver||'未知')+'，油门 '+Math.round(level*100)+'%','','=== 结果',...(R.length?R.map(x=>x.name+'：你的判断 '+(x.user||'没有')+'；最大发送间隔 '+x.r.gap+' 毫秒'+(x.r.oth.length?'；不该转也转了 '+x.r.oth.join('、'):'')+'\n'+Object.entries(x.r.o).map(([m,o])=>'  '+txt(+m,o)).join('\n')):['没有转过电机']),'','=== 过程',...LOG,'','=== 采样（秒,在测电机,转速1-4,电流1-4,电压1-4）',...RAW,''].join('\n');
+  return[f,s];
+}
+function save(f,s){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([s],{type:'text/plain'}));a.download=f;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),9e3)}
+const ls={get(k){try{return localStorage.getItem(k)||''}catch{return''}},set(k,v){try{v?localStorage.setItem(k,v):localStorage.removeItem(k);return true}catch{return false}}};
+async function upload(f,s){                        // 返回 '' 表示成功
+  const r=ls.get('repo'),t=ls.get('tok');let b='';for(const x of new TextEncoder().encode(s))b+=String.fromCharCode(x);
+  try{const x=await fetch('https://api.github.com/repos/'+r+'/contents/logs/'+f.slice(10,14)+'-'+f.slice(14,16)+'/'+f,{method:'PUT',headers:{Authorization:'Bearer '+t,Accept:'application/vnd.github+json'},body:JSON.stringify({message:'log: '+f,content:btoa(b)}),signal:AbortSignal.timeout(45000)});
+    if(x.ok)return'';return x.status===401?'令牌无效或已过期':x.status===403||x.status===404?'令牌没有这个仓库的写权限，或仓库名不对':'GitHub 返回 '+x.status}catch{return'网络不通'}
+}
+async function finish(){
+  await closePort();const[f,s]=report(),direct=ls.get('repo')&&ls.get('tok');
+  const sum=R.length?LI(R.map(x=>esc(x.name)+'：'+(x.user?x.user==='正常'&&(x.r.oth.length||Object.values(x.r.o).some(o=>o.dip))?'你说正常，<b class="wa">但数据有异常</b>':x.user==='正常'?'<span class="ok">正常</span>':'<b class="er">'+esc(x.user)+'</b>':'<span class="wa">没有做完</span>'))):'<p>没有转过电机。</p>';
+  const k=await ask('测试结束。上传日志吗？',sum+'<p>只上传这一份：<code>'+f+'</code></p><p>'+(direct?'传到私有仓库 <code>'+esc(ls.get('repo'))+'</code>。':'还没有设置直接上传，会先存成文件。')+'</p>',[['Enter',direct?'上传':'保存，准备上传'],['Delete','不上传']],{sound:'ok'});
+  let t='没有上传',h='<p>日志没有保存。</p>';
+  if(k==='Enter'){let e='x';if(direct){show('正在上传…','<p>最多等 45 秒。</p>');e=await upload(f,s)}
+    if(!e){t='已上传';h='<p>在对话里说一声“看日志”就行。</p>'}
+    else{save(f,s);const c='x8l-upload "$(xdg-user-dir DOWNLOAD)/'+f+'"';try{await navigator.clipboard.writeText(c)}catch{}
+      t=direct?'没有上传成功：'+e:'文件已保存到“下载”文件夹';h='<p>在终端粘贴运行这一行就能上传（已复制，粘贴是 Ctrl+Shift+V）：</p><p><code>'+esc(c)+'</code></p>'}}
+  log(t);await ask(t,h+'<p>飞控已断开，可以打开 Chart。</p><p>接下来要<b>解锁或装桨</b>以前，请先全断电一次（动力电和 USB 都拔掉）。</p>',[['Enter','回到开头']],{sound:null});
+}
+async function main(){
+  for(;;){
+    idle=true;R=[];res={};LOG.length=0;RAW.length=0;$('log').textContent='';draw();
+    const ok='serial'in navigator;
+    const p=ask(ok?'请先看完，明白了再按回车':'这个浏览器不能用',ok?
+      '<h3>你要做的（条件）</h3>'+LI(['四个电机<b>都没有装桨</b>，飞机固定好。','退出 Chart / QGC。飞控 USB 插到这台电脑。','接通动力电，遥控器保持<b>上锁</b>，放在一边。'])+
+      '<h3 class="no">不要做</h3>'+LI(['不要解锁，不要动摇杆：倾转和舵面会跟着摇杆动。','转的时候不要切换窗口。切走了电机会自动停。','不要碰电机和电线。'])+
+      '<h3 class="fix">万一做了</h3>'+LI(['解锁了：电机测试会自动停。用遥控器上锁，再按回车重做。','装着桨就开始了：马上按<b>空格</b>；停稳后只断动力电（USB 不拔），拆桨。','按了空格电机还不停：只断动力电（USB 不拔）。'])+
+      '<h3>过程</h3><p>电机逐个转 '+ONE_S+' 秒，再四个一起转 '+ALL_S+' 秒。每次停下后问你对不对。需要你时会响提示声。</p><div class="opt" id="opt"></div>'
+      :'<p>请用 Chrome 或 Edge 打开这个网页（89 版以上）。如果已经是 Chrome，网址必须以 https 开头，或直接双击打开文件。</p>',ok?[['Enter','明白了，开始连接']]:[['Enter','知道了']],{sound:null});
+    if(ok){$('opt').innerHTML=M.map(m=>'<label><input type="checkbox" value="'+m.n+'"'+(sel.has(m.n)?' checked':'')+'> 电机 '+m.n+' '+m.pos+'</label>').join('')+'<label><input type="checkbox" value="all"'+(sel.has('all')?' checked':'')+'> 四个一起</label>'+[.1,.15,.2].map(v=>'<label><input type="radio" name="lv" value="'+v+'"'+(v===level?' checked':'')+'> 油门 '+Math.round(v*100)+'%</label>').join('');
+      $('opt').onchange=e=>{const t=e.target;if(t.type==='radio')level=+t.value;else{const k=t.value==='all'?'all':+t.value;t.checked?sel.add(k):sel.delete(k)}draw()}}
+    await p;if(!ok)continue;idle=false;
+    const todo=M.filter(m=>sel.has(m.n)).map(m=>[m.n]);if(sel.has('all'))todo.push([1,2,3,4]);
+    if(!todo.length){await ask('没有选择要测的电机','',[['Enter','回去选']],{sound:null});continue}
+    log('网页 v'+VER+'，'+navigator.userAgent);
+    if(await connect()&&await ready()){
+      if(await ask('最后确认：三条都做到了吗？',LI(['四个电机<b>都没有装桨</b>','飞机已经<b>固定好</b>','人、手和工具都<b>离开了电机</b>'])+'<p>按回车后，电机 '+todo[0]+' 会在倒数 3 秒后转动。</p>',[['Enter','都做到了，开始'],['Escape','没有，先不开始']])==='Enter')
+        for(const t of todo)if(!await step(t))break}
+    await finish();
+  }
+}
+$('repo').value=ls.get('repo');if(ls.get('tok'))$('cfgmsg').textContent='已保存令牌';
+$('savecfg').onclick=()=>{const r=$('repo').value.trim(),t=$('tok').value.trim();if(!/^[\w.-]+\/[\w.-]+$/.test(r))return $('cfgmsg').textContent='仓库名的格式是 账号/仓库名';if(!t&&!ls.get('tok'))return $('cfgmsg').textContent='请填令牌';$('cfgmsg').textContent=ls.set('repo',r)&&(!t||ls.set('tok',t))?'已保存':'这个浏览器不让保存';$('tok').value=''};
+$('clrcfg').onclick=()=>{ls.set('tok','');$('tok').value='';$('cfgmsg').textContent='已清除'};
+setInterval(draw,1000);main();
+
+/* ---------- 断网可用与自动更新：只在网址方式下生效，只在开头画面更新，绝不在测试中更新 ---------- */
+if('serviceWorker'in navigator&&location.protocol!=='file:')(async()=>{
+  try{const g=await navigator.serviceWorker.register('sw.js');await navigator.serviceWorker.ready;
+    const v=(await(await fetch('version.json?'+Date.now(),{cache:'no-store',signal:AbortSignal.timeout(20000)})).json()).version;
+    if(v===VER){$('ver').textContent+='（最新）';return}
+    $('ver').textContent+='，正在下载 v'+v+'…';
+    const c=new MessageChannel(),r=new Promise(f=>c.port1.onmessage=e=>f(e.data));g.active.postMessage(v,[c.port2]);
+    if(await r!==true){$('ver').textContent='版本 v'+VER+'（v'+v+' 下载失败，先用旧版）';return}
+    if(idle)location.reload();else $('ver').textContent='版本 v'+VER+'（v'+v+' 已下载，刷新后生效）';
+  }catch{$('ver').textContent+='（没有网络，用本机保存的版本）'}
+})();
+</script></body></html>
