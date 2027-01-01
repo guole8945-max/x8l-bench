@@ -204,7 +204,6 @@ function draw(){
 
 /* ---------- 流程 ---------- */
 const LI=a=>'<ul>'+a.map(x=>'<li>'+x+'</li>').join('')+'</ul>';
-const REDO='<p>“全断电”指动力电和 USB 都拔掉。这里<b>不要</b>全断电，只按上面写的做。</p>';
 async function connect(){
   for(let all=false;;){
     show('正在连接飞控…','<p>如果弹出窗口，请选 PX4 那一行，再点“连接”。</p>');
@@ -284,7 +283,7 @@ async function finish(){
     if(!e){t='已上传';h='<p>在对话里说一声“看日志”就行。</p>'}
     else{save(f,s);const c='x8l-upload "$(xdg-user-dir DOWNLOAD)/'+f+'"';try{await navigator.clipboard.writeText(c)}catch{}
       t=direct?'没有上传成功：'+e:'文件已保存到“下载”文件夹';h='<p>在终端粘贴运行这一行就能上传（已复制，粘贴是 Ctrl+Shift+V）：</p><p><code>'+esc(c)+'</code></p>'}}
-  log(t);await ask(t,h+'<p>飞控已断开，可以打开 Chart。</p><p>接下来要<b>解锁或装桨</b>以前，请先全断电一次（动力电和 USB 都拔掉）。</p>',[['Enter','回到开头']],{sound:null});
+  log(t);await ask(t,h+'<p>飞控已断开，可以打开 Chart。</p><p>现在<b>仍然不要装桨</b>。</p>',[['Enter','回到开头']],{sound:null});
 }
 async function main(){
   for(;;){
