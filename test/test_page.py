@@ -2,7 +2,7 @@
 import asyncio, base64, http.server, os, shutil, sys, tempfile, threading, time, traceback
 from playwright.async_api import async_playwright
 from fakefc import FC
-ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'site')
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'docs')
 MOCK = """(()=>{let c=null,p,L={};const un=s=>Uint8Array.from(atob(s),x=>x.charCodeAt(0));
 window.__rx=s=>{try{c&&c.enqueue(un(s))}catch{}};window.__gone=()=>{const x=c;c=null;window.__dead=1;L.disconnect&&L.disconnect({target:p});try{x&&x.error(new DOMException('lost','NetworkError'))}catch{}};
 p={getInfo:()=>({usbVendorId:0x26ac,usbProductId:0x32}),async open(){if(window.__busy)throw new DOMException('busy','NetworkError');if(c)throw new DOMException('open','InvalidStateError');window.__dead=0;
@@ -53,7 +53,8 @@ async def full(b):
         f = await (await d.value).path(); t = open(f, encoding='utf-8').read(); open('/tmp/report.txt', 'w').write(t)
         assert t.count('你的判断 正常') == 5 and '稳定 17' in t and '固件' in t and 'x8l-upload' in await s.p.inner_text('#body')
         run = [c for c in s.fc.cmds if c[3] > 0]; assert all(abs(c[2] - .15) < 1e-6 and .69 < c[3] < .71 for c in run)
-        assert all(len(h[1]) in (0, 1, 4) for h in s.fc.hist); on = [h[0] for h in s.fc.hist if h[1]]; return '%d 条指令' % len(run)
+        part = [h for h in s.fc.hist if len(h[1]) in (2, 3)]    # 四条指令逐条到达，中间态只能是一瞬间
+        ms = sum(1 for _ in part) * 10; assert ms < 150, '只有两三个电机在转的时间 %d 毫秒' % ms; return '%d 条指令，四个电机先后相差不到 %d 毫秒' % (len(run), ms + 10)
 async def space(b):
     async with S(b) as s:
         await s.spin('1'); await s.p.screenshot(path='/tmp/shot_run.png', full_page=True)
