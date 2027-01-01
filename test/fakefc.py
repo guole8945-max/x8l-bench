@@ -45,7 +45,7 @@ class FC:
             if now - s.t1 > 1: s.t1 = now; s.send(mv.MAVLink_heartbeat_message(2, 12, 0x51 | (128 if s.o['armed'] else 0), 0, 3, 3))
             if now - s.t2 > .1:
                 s.t2 = now; r = [int(x) for x in s.rpm]
-                s.out += s.raw(291, struct.pack('<Q4i4f4fB', int(now * 1e6), *r, *[s.o['volt']] * 4, *[.5 if x > 100 else 0 for x in r], 0), 10)
+                s.out += s.raw(291, struct.pack('<Q4i4f4fB', int(now * 1e6), *r, *[s.o['volt']] * 4, *[.5 if x > 100 else float('nan') for x in r], 0), 10)
                 s.out += s.raw(290, struct.pack('<Q4IH4H4hBBBB', int(now * 1e6), 0, 0, 0, 0, 1, 0, 0, 0, 0, *[3500] * 4, 0, 4, 4, s.o['online']), 251)
                 s.out += s.raw(30, os.urandom(28), 39)        # 网页不认识的消息，要能跳过
         b, s.out = s.out, b''; return b

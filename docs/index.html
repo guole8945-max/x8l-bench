@@ -24,23 +24,26 @@ kbd{font:600 13px ui-monospace,monospace;border:1px solid currentColor;border-ra
 .m.on{border:2px solid var(--warn);padding:9px 13px}.m.off{opacity:.5}.m .r{font-size:30px;font-weight:700;line-height:1.2}.m small{color:var(--mut)}.m .s{font-weight:600}
 .nose{grid-column:1/3;text-align:center;color:var(--mut);font-size:14px}.ok{color:var(--ok)}.er{color:var(--bad)}.wa{color:var(--warn)}
 .opt{display:flex;flex-wrap:wrap;gap:8px 20px;margin-top:10px}label{cursor:pointer;padding:4px 0}input[type=text],input[type=password]{font:inherit;width:100%;padding:8px;border:1px solid var(--mut);border-radius:6px;background:var(--bg);color:var(--ink)}
-pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;max-height:260px;overflow:auto;margin:6px 0}code{font-family:ui-monospace,monospace;overflow-wrap:anywhere}summary{cursor:pointer}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;max-height:260px;overflow:auto;margin:6px 0}code{font-family:ui-monospace,monospace;overflow-wrap:anywhere}a{color:var(--act)}summary{cursor:pointer}
 </style></head><body>
 <header><b>台架测试</b><span id="ver"></span><span id="link">飞控：未连接</span></header>
 <main>
 <section class="card" id="now"><h1 id="title" aria-live="assertive"></h1><div id="body"></div><div id="keys"></div></section>
 <section class="card"><div id="air"></div></section>
 <details class="card"><summary>过程记录</summary><pre id="log"></pre></details>
-<details class="card" id="cfg"><summary>日志上传设置（只需做一次，可以不设）</summary>
-<p>不设置也能用：结束时日志会存成文件，再用电脑上的 <code>x8l-upload</code> 上传。设置以后，按回车就直接上传。</p>
+<details class="card" id="cfg"><summary>日志上传设置（只需做一次）</summary>
+<p>设置好以后，测试结束按回车就直接上传，不用终端。</p>
+<ol><li>打开 <a id="mk" target="_blank" rel="noopener noreferrer">GitHub 建令牌的页面</a>。名字、期限和 Contents 读写权限已经填好。</li>
+<li>Repository access 选 <b>Only select repositories</b>，只勾 <b id="rn"></b>。拉到底点 Generate token，复制令牌。</li>
+<li>粘贴到下面，点“保存并试传”。</li></ol>
 <p><label>日志仓库（账号/仓库名）<input type="text" id="repo" autocomplete="off" spellcheck="false"></label></p>
-<p><label>GitHub 令牌（只给这一个仓库的 Contents 读写权限）<input type="password" id="tok" autocomplete="off"></label></p>
-<p>令牌只存在这台电脑的这个浏览器里，只发给 api.github.com。公用电脑不要填。</p>
-<button id="savecfg">保存</button> <button id="clrcfg">清除令牌</button> <span id="cfgmsg"></span></details>
+<p><label>令牌<input type="password" id="tok" autocomplete="off"></label></p>
+<button id="savecfg" class="p">保存并试传</button> <button id="clrcfg">清除令牌</button>
+<p id="cfgmsg" role="status"></p><p>令牌只存在这台电脑的这个浏览器里，只发给 api.github.com。不要把令牌发到对话里。公用电脑不要填。</p></details>
 </main><button id="stop" hidden><kbd>空格</kbd>立即停止电机</button>
 <script>
 'use strict';
-const VER='0.1.0';
+const VER='0.1.1';
 /* ---------- 常量：改动前请看 README 的“安全设计” ---------- */
 const HOLD_S=0.7,          // 每条指令在飞控里的有效时间。网页没了，飞控到时间自己停电机（飞控自带上限 3 秒）
       SEND_MS=200,         // 重发间隔
@@ -65,7 +68,7 @@ function callUser(k){clearInterval(beepT);snd[k]();let n=0;beepT=setInterval(()=
 
 /* ---------- 提示与按键。键：回车=好了 Esc=不好 空格=停电机 Delete=不上传 ---------- */
 let pending=null;
-const KEYN={Enter:'回车',Escape:'Esc',Delete:'Delete',KeyR:'R'};
+const KEYN={Enter:'回车',Escape:'Esc',Delete:'Delete',KeyR:'R',KeyS:'S'};
 function show(title,html,cls){$('title').textContent=title;$('body').innerHTML=html||'';$('now').className='card '+(cls||'');$('keys').textContent=''}
 function ask(title,html,opts,{cls='',sound='ask'}={}){
   show(title,html,cls);if(sound)callUser(sound);
@@ -123,7 +126,8 @@ function onMsg(id,sys,comp,p,v){
   if(!fc.sys||sys!==fc.sys)return;
   if(id===253){log('飞控消息：'+str(p,1,50));return}
   if(comp!==1)return;
-  if(id===291&&p[56]===0){for(let k=0;k<4;k++){fc.rpm[k]=v.getInt32(8+k*4,true);fc.volt[k]=v.getFloat32(24+k*4,true);fc.amp[k]=v.getFloat32(40+k*4,true)}fc.tS=now();sample();draw()}
+  if(id===291&&p[56]===0){for(let k=0;k<4;k++){fc.rpm[k]=v.getInt32(8+k*4,true);fc.volt[k]=v.getFloat32(24+k*4,true);const a=v.getFloat32(40+k*4,true);fc.amp[k]=Number.isFinite(a)?a:0}   // 电机停着时电调报的电流不是数字
+  fc.tS=now();sample();draw()}
   else if(id===290&&p[42]===0){for(let k=0;k<4;k++)fc.temp[k]=v.getInt16(34+k*2,true)/100;fc.online=p[45];fc.tI=now();draw()}
   else if(id===22){const f=v.getFloat32(0,true);fc.par[str(p,8,16)]=p[24]===9?f:v.getInt32(0,true)}
   else if(id===77&&v.getUint16(0,true)===310){fc.ack=now();if(p[2]&&p[2]!==5&&spin)abort(p[2]===2?'飞控拒绝了电机测试（可能已解锁，或参数 COM_MOT_TEST_EN 不是 1）':'飞控没有接受电机测试指令（代码 '+p[2]+'）')}
@@ -249,7 +253,7 @@ async function step(ms){                           // 一次转动，返回 fals
     draw();
     const info=LI(ms.map(m=>esc(txt(m,j.o[m]))).concat(j.oth.length?['<b class="er">不该转的电机也转了：'+j.oth.join('、')+'</b>']:[]));
     if(r.why){
-      const k=await ask('已停止：'+r.why,info+'<p>'+(port?'停止指令已经发给飞控。':'停止指令发不出去，飞控会在 '+HOLD_S+' 秒内自己停电机。')+'请看一眼电机：它会惯性转几秒。</p><p>如果一直不停：<b>只断动力电（USB 不拔）</b>，不要用手碰。</p>'+(port?'':'<p>USB 断开：把 USB 插回，等 15 秒，再按回车。</p>'),[['Enter','处理好了，重做这一步'],['Escape','结束测试']],{cls:'bad',sound:'bad'});
+      const k=await ask('已停止：'+r.why,info+'<p>'+(port?'停止指令已经发给飞控。':'停止指令发不出去，飞控会在 '+HOLD_S+' 秒内自己停电机。')+'请看一眼电机：它会惯性转几秒，这时转速可能已经显示 0。</p><p>如果一直不停：<b>只断动力电（USB 不拔）</b>，不要用手碰。</p>'+(port?'':'<p>USB 断开：把 USB 插回，等 15 秒，再按回车。</p>'),[['Enter','处理好了，重做这一步'],['Escape','结束测试']],{cls:'bad',sound:'bad'});
       if(k==='Escape')return false;continue}
     const k=await ask(all?'四个都转得正常吗？':'从上往下看，是'+M[ms[0]-1].dir+'吗？声音正常吗？',info,[['Enter','正常'],['Escape','不正常'],['KeyR','没看清，再转一次']]);
     if(k==='KeyR')continue;
@@ -269,21 +273,33 @@ function report(){
 }
 function save(f,s){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([s],{type:'text/plain'}));a.download=f;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),9e3)}
 const ls={get(k){try{return localStorage.getItem(k)||''}catch{return''}},set(k,v){try{v?localStorage.setItem(k,v):localStorage.removeItem(k);return true}catch{return false}}};
-async function upload(f,s){                        // 返回 '' 表示成功
-  const r=ls.get('repo'),t=ls.get('tok');let b='';for(const x of new TextEncoder().encode(s))b+=String.fromCharCode(x);
-  try{const x=await fetch('https://api.github.com/repos/'+r+'/contents/logs/'+f.slice(10,14)+'-'+f.slice(14,16)+'/'+f,{method:'PUT',headers:{Authorization:'Bearer '+t,Accept:'application/vnd.github+json'},body:JSON.stringify({message:'log: '+f,content:btoa(b)}),signal:AbortSignal.timeout(45000)});
-    if(x.ok)return'';return x.status===401?'令牌无效或已过期':x.status===403||x.status===404?'令牌没有这个仓库的写权限，或仓库名不对':'GitHub 返回 '+x.status}catch{return'网络不通'}
+const direct=()=>ls.get('repo')&&ls.get('tok');
+async function upload(f,s,dir=f.slice(10,14)+'-'+f.slice(14,16)){      // 返回 '' 表示成功。网络断断续续，自动试 3 次
+  const r=ls.get('repo'),t=ls.get('tok');let b='',cut=false;for(const x of new TextEncoder().encode(s))b+=String.fromCharCode(x);
+  for(let i=0;i<3;i++){
+    try{const x=await fetch('https://api.github.com/repos/'+r+'/contents/logs/'+dir+'/'+f,{method:'PUT',headers:{Authorization:'Bearer '+t,Accept:'application/vnd.github+json'},body:JSON.stringify({message:'log: '+f,content:btoa(b)}),signal:AbortSignal.timeout(45000)});
+      if(x.ok||(x.status===422&&cut))return'';       // 422=同名文件已存在：上一次其实传到了，只是没收到回答
+      if(x.status===401)return'令牌无效或已过期';if(x.status===403||x.status===404)return'令牌没有这个仓库的写权限，或仓库名不对';
+      if(x.status<500&&x.status!==409&&x.status!==429)return'GitHub 返回 '+x.status}
+    catch{cut=true}
+    if(i<2)await sleep(2000)}
+  return cut?'网络不通':'GitHub 暂时没有接受';
 }
 async function finish(){
-  await closePort();const[f,s]=report(),direct=ls.get('repo')&&ls.get('tok');
+  await closePort();const[f,s]=report();
   const sum=R.length?LI(R.map(x=>esc(x.name)+'：'+(x.user?x.user==='正常'&&(x.r.oth.length||Object.values(x.r.o).some(o=>o.dip))?'你说正常，<b class="wa">但数据有异常</b>':x.user==='正常'?'<span class="ok">正常</span>':'<b class="er">'+esc(x.user)+'</b>':'<span class="wa">没有做完</span>'))):'<p>没有转过电机。</p>';
-  const k=await ask('测试结束。上传日志吗？',sum+'<p>只上传这一份：<code>'+f+'</code></p><p>'+(direct?'传到私有仓库 <code>'+esc(ls.get('repo'))+'</code>。':'还没有设置直接上传，会先存成文件。')+'</p>',[['Enter',direct?'上传':'保存，准备上传'],['Delete','不上传']],{sound:'ok'});
-  let t='没有上传',h='<p>日志没有保存。</p>';
-  if(k==='Enter'){let e='x';if(direct){show('正在上传…','<p>最多等 45 秒。</p>');e=await upload(f,s)}
-    if(!e){t='已上传';h='<p>在对话里说一声“看日志”就行。</p>'}
-    else{save(f,s);const c='x8l-upload "$(xdg-user-dir DOWNLOAD)/'+f+'"';try{await navigator.clipboard.writeText(c)}catch{}
-      t=direct?'没有上传成功：'+e:'文件已保存到“下载”文件夹';h='<p>在终端粘贴运行这一行就能上传（已复制，粘贴是 Ctrl+Shift+V）：</p><p><code>'+esc(c)+'</code></p>'}}
-  log(t);await ask(t,h+'<p>飞控已断开，可以打开 Chart。</p><p>现在<b>仍然不要装桨</b>。</p>',[['Enter','回到开头']],{sound:null});
+  let t='测试结束。上传日志吗？',h=sum,cls='',sound='ok',end='';
+  for(;;){
+    if(!direct())$('cfg').open=true;
+    const k=await ask(t,h+'<p>只上传这一份：<code>'+f+'</code></p>'+(direct()?'<p>传到私有仓库 <code>'+esc(ls.get('repo'))+'</code>。</p>':'<p><b class="wa">还没有设置令牌。</b>请先按页面下方“日志上传设置”做一次，再按回车。</p>'),[['Enter','上传'],['Delete','不上传'],['KeyS','存成文件']],{cls,sound});
+    if(k==='Delete'){end='没有上传';h='<p>日志没有保存。</p>';break}
+    if(k==='KeyS'){save(f,s);end='已存成文件';h='<p>在“下载”文件夹：<code>'+f+'</code></p><p>可以把这个文件直接发到对话里。</p>';break}
+    if(!direct()){t='还没有设置令牌';h='';cls='bad';sound=null;continue}
+    show('正在上传…','<p>网络慢时最多等两分半钟，请不要关闭网页。</p>');const e=await upload(f,s);
+    if(!e){end='已上传';h='<p>在对话里说一声“看日志”就行。</p>';break}
+    log('上传失败：'+e);t='没有上传成功：'+e;h='<p>日志还在，没有丢。'+(e==='网络不通'?'网络恢复后再按回车。':'请在页面下方检查令牌，再按回车。')+'</p>';cls='bad';sound='bad';if(e!=='网络不通')$('cfg').open=true;
+  }
+  log(end);await ask(end,h+'<p>飞控已断开，可以打开 Chart。</p><p>现在<b>仍然不要装桨</b>。</p>',[['Enter','回到开头']],{sound:null});
 }
 async function main(){
   for(;;){
@@ -307,8 +323,18 @@ async function main(){
     await finish();
   }
 }
-$('repo').value=ls.get('repo');if(ls.get('tok'))$('cfgmsg').textContent='已保存令牌';
-$('savecfg').onclick=()=>{const r=$('repo').value.trim(),t=$('tok').value.trim();if(!/^[\w.-]+\/[\w.-]+$/.test(r))return $('cfgmsg').textContent='仓库名的格式是 账号/仓库名';if(!t&&!ls.get('tok'))return $('cfgmsg').textContent='请填令牌';$('cfgmsg').textContent=ls.set('repo',r)&&(!t||ls.set('tok',t))?'已保存':'这个浏览器不让保存';$('tok').value=''};
+const own=location.hostname.endsWith('.github.io')?location.hostname.split('.')[0]:'';
+$('repo').value=ls.get('repo')||(own?own+'/x8l-bench-logs':'');
+const mk=()=>{const[o,n]=$('repo').value.trim().split('/');$('rn').textContent=n||'日志仓库';$('mk').href='https://github.com/settings/personal-access-tokens/new?'+new URLSearchParams({name:n||'bench-logs',description:'bench test log upload',...(o?{target_name:o}:{}),expires_in:'365',contents:'write'})};mk();$('repo').oninput=mk;
+if(ls.get('tok'))$('cfgmsg').textContent='已经设置好';
+$('savecfg').onclick=async()=>{
+  const r=$('repo').value.trim(),t=$('tok').value.trim(),m=x=>$('cfgmsg').textContent=x;
+  if(!/^[\w.-]+\/[\w.-]+$/.test(r))return m('仓库名的格式是 账号/仓库名');if(!t&&!ls.get('tok'))return m('请填令牌');
+  if(!(ls.set('repo',r)&&(!t||ls.set('tok',t))))return m('这个浏览器不让保存');
+  $('tok').value='';$('savecfg').disabled=true;m('正在试传…');
+  const d=new Date(),e=await upload('try_'+d.getTime()+'.txt','试传 v'+VER+' '+d.toLocaleString('zh-CN')+'\n','try');
+  $('savecfg').disabled=false;m(e?'❌ 试传没有成功：'+e+'。'+(e==='网络不通'?'已保存，网络好时再点一次。':'请检查后重填。'):'✅ 试传成功，以后按回车就直接上传');
+};
 $('clrcfg').onclick=()=>{ls.set('tok','');$('tok').value='';$('cfgmsg').textContent='已清除'};
 setInterval(draw,1000);main();
 

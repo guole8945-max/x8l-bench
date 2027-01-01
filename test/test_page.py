@@ -49,9 +49,9 @@ async def full(b):
         await s.go(); await s.key('Enter'); order = ['顺时针', '逆时针', '顺时针', '逆时针']
         for i, d in enumerate(order): await s.see('看，是' + d, 40); assert i + 1 in {c[1] for c in s.fc.cmds if c[3]}; await s.key('Enter')
         await s.see('四个都转得正常吗', 50); await s.p.screenshot(path='/tmp/shot_ask.png', full_page=True); await s.key('Enter'); await s.see('测试结束'); await s.p.screenshot(path='/tmp/shot_end.png', full_page=True)
-        async with s.p.expect_download() as d: await s.key('Enter')
+        async with s.p.expect_download() as d: await s.key('s')
         f = await (await d.value).path(); t = open(f, encoding='utf-8').read(); open('/tmp/report.txt', 'w').write(t)
-        assert t.count('你的判断 正常') == 5 and '稳定 17' in t and '固件' in t and 'x8l-upload' in await s.p.inner_text('#body')
+        assert t.count('你的判断 正常') == 5 and '稳定 17' in t and '固件' in t
         run = [c for c in s.fc.cmds if c[3] > 0]; assert all(abs(c[2] - .15) < 1e-6 and .69 < c[3] < .71 for c in run)
         part = [h for h in s.fc.hist if len(h[1]) in (2, 3)]    # 四条指令逐条到达，中间态只能是一瞬间
         ms = sum(1 for _ in part) * 10; assert ms < 150, '只有两三个电机在转的时间 %d 毫秒' % ms; return '%d 条指令，四个电机先后相差不到 %d 毫秒' % (len(run), ms + 10)
@@ -105,11 +105,16 @@ async def upload(b):
             if r.request.method == 'OPTIONS': return await r.fulfill(status=204, headers={'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*'})
             got.append(r.request)
             await (r.abort() if mode[0] == 0 else r.fulfill(status=mode[0], headers={'access-control-allow-origin': '*'}, body='{}'))
-        await s.cx.route('https://api.github.com/**', h); await s.p.click('#cfg summary'); await s.p.fill('#repo', 'a/logs'); await s.p.fill('#tok', 'SECRET'); await s.p.click('#savecfg')
-        for m, want in ((201, '已上传'), (401, '令牌无效'), (0, '网络不通')):
-            mode[0] = m; await s.p.evaluate("document.activeElement.blur()"); await s.go(); await s.key('Escape'); await s.see('测试结束'); await s.key('Enter'); await s.see(want); await s.key('Enter'); await s.see('请先看完')
-        x = got[0]; assert '/repos/a/logs/contents/logs/20' in x.url and x.headers['authorization'] == 'Bearer SECRET'
-        import json; t = base64.b64decode(json.loads(x.post_data)['content']).decode(); assert '台架网页' in t and 'SECRET' not in t; s.errs = [e for e in s.errs if 'Failed to load' not in e]
+        await s.cx.route('https://api.github.com/**', h); E = "document.activeElement.blur()"
+        await s.go('1'); await s.key('Escape'); await s.see('测试结束'); await s.key('Enter'); await s.see('还没有设置令牌')           # 没设置：当场设置，日志不丢
+        await s.p.fill('#repo', 'a/logs'); q = await s.p.get_attribute('#mk', 'href'); assert 'contents=write' in q and 'target_name=a' in q
+        await s.p.screenshot(path='/tmp/shot_cfg.png', full_page=True)
+        await s.p.fill('#tok', 'SECRET'); mode[0] = 404; await s.p.click('#savecfg'); ok = lambda t: s.p.wait_for_function("t=>document.getElementById('cfgmsg').textContent.includes(t)", arg=t, timeout=9000)
+        await ok('没有这个仓库的写权限'); mode[0] = 201; await s.p.click('#savecfg'); await ok('试传成功'); await s.p.evaluate(E); n = len(got)
+        for m, want in ((401, '令牌无效'), (0, '网络不通')): mode[0] = m; await s.key('Enter'); await s.see(want)
+        k = len(got); mode[0] = 0; await s.key('Enter'); await s.see('正在上传'); await asyncio.sleep(.3); mode[0] = 422; await s.see('已上传'); assert len(got) == k + 2     # 第一次断线但其实传到了
+        import json; x = got[-1]; assert '/repos/a/logs/contents/logs/20' in x.url and x.headers['authorization'] == 'Bearer SECRET' and '/logs/try/' in got[0].url
+        t = base64.b64decode(json.loads(x.post_data)['content']).decode(); assert '台架网页' in t and 'SECRET' not in t; s.errs = [e for e in s.errs if 'Failed to load' not in e]
 async def update(b):                                          # 网址方式：断网能开；有新版自动换；下载坏了不换
     d = tempfile.mkdtemp(); shutil.copytree(ROOT, d, dirs_exist_ok=True)
     H = type('H', (http.server.SimpleHTTPRequestHandler,), {'log_message': lambda *a: None, '__init__': lambda z, *a: http.server.SimpleHTTPRequestHandler.__init__(z, *a, directory=d)})
