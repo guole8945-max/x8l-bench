@@ -51,8 +51,8 @@ async def full(b):
         await s.see('四个都转得正常吗', 50); await s.p.screenshot(path='/tmp/shot_ask.png', full_page=True); await s.key('Enter'); await s.see('测试结束'); await s.p.screenshot(path='/tmp/shot_end.png', full_page=True)
         async with s.p.expect_download() as d: await s.key('s')
         f = await (await d.value).path(); t = open(f, encoding='utf-8').read(); open('/tmp/report.txt', 'w').write(t)
-        assert t.count('你的判断 正常') == 5 and '稳定 17' in t and '固件' in t
-        run = [c for c in s.fc.cmds if c[3] > 0]; assert all(abs(c[2] - .15) < 1e-6 and .69 < c[3] < .71 for c in run)
+        assert t.count('你的判断 正常') == 5 and '稳定 1499' in t and '约 0.1 秒' not in t and '约 0.0 秒' not in t and '目标 1500' in t and '固件' in t
+        run = [c for c in s.fc.cmds if c[3] > 0]; assert all(abs(c[2] - 800 / 6800) < 1e-6 and .69 < c[3] < .71 for c in run)
         part = [h for h in s.fc.hist if len(h[1]) in (2, 3)]    # 四条指令逐条到达，中间态只能是一瞬间
         ms = sum(1 for _ in part) * 10; assert ms < 150, '只有两三个电机在转的时间 %d 毫秒' % ms; return '%d 条指令，四个电机先后相差不到 %d 毫秒' % (len(run), ms + 10)
 async def space(b):
@@ -75,6 +75,17 @@ async def frozen(b):                                          # 网页卡死 3 �
 async def unplug(b):
     async with S(b) as s:
         await s.spin('1'); t = time.time(); await s.p.evaluate('__gone()'); r = await s.stopped(t, .8); await s.see('USB 断开'); await s.key('Enter'); await s.see('看，是顺时针', 40); return r + '，插回后能重做'
+async def rpm(b):                                            # 目标转速换算：不同参数下，实际转速都要等于目标
+    out = []
+    for o, t in ((dict(), 1000), (dict(fac=.3), 2000), (dict(ec=(1, 8191), esc=(700, 7500)), 1500), (dict(ec=(1, 8191), esc=(600, 7500)), 1000)):
+        async with S(b, **o) as s:
+            await s.p.check('#opt input[value="%d"]' % t); await s.spin('1'); await asyncio.sleep(.8); assert abs(s.fc.rpm[0] - t) < 8, (o, t, s.fc.rpm[0]); assert abs(int(await s.p.inner_text('#ac1')) - t) < 9 and await s.p.inner_text('#tg1') == str(t); out.append(round(s.fc.rpm[0]))
+            if t == 2000: await s.p.screenshot(path='/tmp/shot_dial.png'); x = await s.p.inner_text('#el1'); assert '0.50 A' in x and '无数据' in x
+    return out
+async def rpmbad(b):                                         # 换算不了或超过油门上限：不转
+    async with S(b, ec=(1, 8191)) as s: await asyncio.sleep(.4); await s.key('Enter'); await s.see('没有读到电调的转速范围', 30); assert not s.fc.cmds
+    async with S(b, ec=(1, 8191), esc=(600, 7500)) as s: await s.p.check('#opt input[value="2000"]'); await asyncio.sleep(.4); await s.p.evaluate("document.activeElement.blur()"); await s.key('Enter'); await s.see('这个转速不能测'); assert not s.fc.cmds
+    async with S(b, ec=(1000, 7500)) as s: await s.spin('1'); await s.see('看，是顺时针'); assert '超过 5%' not in await s.p.inner_text('#body')
 async def armed0(b):
     async with S(b, armed=True) as s: await asyncio.sleep(.4); await s.key('Enter'); await s.see('解锁状态'); assert not s.fc.cmds; s.fc.o['armed'] = False; await asyncio.sleep(1.2); await s.key('Enter'); await s.see('最后确认')
 async def armed1(b):
@@ -82,7 +93,7 @@ async def armed1(b):
 async def nopower(b):
     async with S(b, online=0b1011) as s: await asyncio.sleep(.4); await s.key('Enter'); await s.see('电调没有全部在线'); assert '3 左后' in await s.p.inner_text('#body'); s.fc.o.update(online=15, volt=12.); await s.key('Enter'); await s.see('电压太低'); s.fc.o['volt'] = 24.; await asyncio.sleep(.3); await s.key('Enter'); await s.see('最后确认')
 async def nostart(b):
-    async with S(b, dead=[2]) as s: await s.go('2'); await s.key('Enter'); await s.see('4 秒内没有转起来', 15); assert not s.fc.val; await s.key('Escape'); await s.see('测试结束')
+    async with S(b, dead=[2]) as s: await s.go('2'); await s.key('Enter'); await s.see('4 秒后没有在转', 15); assert not s.fc.val; await s.key('Escape'); await s.see('测试结束')
 async def wrong(b):
     async with S(b, cross={3: 1}) as s: await s.go('1'); await s.key('Enter'); await s.see('看，是顺时针', 20); assert '不该转的电机也转了：3' in await s.p.inner_text('#body'); await s.key('Escape'); await s.see('哪里不正常'); await s.key('4'); await s.see('已记下'); await s.key('Enter'); await s.see('测试结束')
 async def deny(b):
@@ -126,7 +137,7 @@ async def update(b):                                          # 网址方式：�
         open(d + '/version.json', 'w').write('{"version":"9.9.9"}'); await p.reload(); await w('下载失败')        # 网页还是旧的：版本对不上，不换
         open(d + '/index.html', 'w').write(cur.replace("VER='" + V, "VER='9.9.9")); await p.reload(); await w('v9.9.9（最新'); await cx.set_offline(True); await p.reload(); await w('9.9.9（没有网络')
     finally: sv.shutdown(); await cx.close()
-ALL = [full, space, button, hidden, blur, crash, frozen, unplug, armed0, armed1, nopower, nostart, wrong, deny, mute, cancel, hold, noport, upload, update]
+ALL = [full, space, button, hidden, blur, crash, frozen, unplug, rpm, rpmbad, armed0, armed1, nopower, nostart, wrong, deny, mute, cancel, hold, noport, upload, update]
 async def main():
     bad = 0; sem = asyncio.Semaphore(8); pick = [f for f in ALL if len(sys.argv) < 2 or f.__name__ in sys.argv[1:]]
     async with async_playwright() as pw:
