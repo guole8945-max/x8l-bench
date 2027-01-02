@@ -11,12 +11,12 @@ Object.defineProperty(navigator,'serial',{value:{getPorts:async()=>window.__gran
 URL = 'file://' + os.path.realpath(ROOT) + '/index.html'
 
 class S:                                                      # 一个用例：一个网页 + 一个模拟飞控
-    def __init__(s, br, **o): s.br, s.fc, s.o = br, FC(**o), o
+    def __init__(s, br, test='1', **o): s.br, s.fc, s.o, s.o2 = br, FC(**o), o, test
     async def __aenter__(s):
         s.cx = await s.br.new_context(accept_downloads=True); s.p = await s.cx.new_page(); s.errs = []
         s.p.on('pageerror', lambda e: s.errs.append(str(e))); s.p.on('console', lambda m: m.type == 'error' and s.errs.append(m.text))
-        await s.p.expose_function('__tx', lambda b: s.fc.feed(base64.b64decode(b))); await s.p.add_init_script(MOCK); await s.p.goto(URL)
-        s.q = []; s.task = [asyncio.create_task(x) for x in (s.clock(), s.pump())]; return s
+        await s.p.expose_function('__tx', lambda b: s.fc.feed(base64.b64decode(b))); await s.p.add_init_script(MOCK); await s.p.goto(URL); await s.see('选一个测试')
+        s.q = []; s.task = [asyncio.create_task(x) for x in (s.clock(), s.pump())]; await s.menu(s.o2); return s
     async def clock(s):
         while True: s.q.append(s.fc.step()); await asyncio.sleep(.01)
     async def pump(s):
@@ -33,6 +33,7 @@ class S:                                                      # 一个用例：�
         try: await s.p.wait_for_function("t=>document.getElementById('title').textContent.includes(t)", arg=t, timeout=to * 1000)
         except Exception: raise AssertionError('等“%s”，实际是“%s”%s' % (t, await s.p.inner_text('#title'), s.errs))
         await asyncio.sleep(.4)
+    async def menu(s, k='1'): await s.see('选一个测试'); await s.key(k); await s.see('请先看完')
     async def key(s, k): await s.p.keyboard.press(k)
     async def go(s, only=None):                               # 走到最后确认
         if only is not None:
@@ -86,6 +87,49 @@ async def rpmbad(b):                                         # 换算不了或�
     async with S(b, ec=(1, 8191)) as s: await asyncio.sleep(.4); await s.key('Enter'); await s.see('没有读到电调的转速范围', 30); assert not s.fc.cmds
     async with S(b, ec=(1, 8191), esc=(600, 7500)) as s: await s.p.check('#opt input[value="2000"]'); await asyncio.sleep(.4); await s.p.evaluate("document.activeElement.blur()"); await s.key('Enter'); await s.see('这个转速不能测'); assert not s.fc.cmds
     async with S(b, ec=(1000, 7500)) as s: await s.spin('1'); await s.see('看，是顺时针'); assert '超过 5%' not in await s.p.inner_text('#body')
+# ---- 解锁怠速和刹车 ----
+def BK(b, **o): return S(b, test='2', **dict(dict(ec=(1, 8191), esc=(700, 7500), pubarm=1), **o))
+async def begin(s): await s.key('Enter'); await s.see('最后确认', 30); assert not s.fc.cmdlog; await s.key('Enter'); await s.see('轮：切到增稳模式', 20)
+async def fly(s, shot=''):                                   # 你拿着遥控器做的动作
+    o = s.fc.o; o['armed'] = True; await s.see('看怠速'); await s.see('推油门到绿色区域'); o['thr'] = 33.; await asyncio.sleep(1)
+    if shot: await s.p.screenshot(path=shot)
+    await s.see('油门收到底'); o['thr'] = 0.; await s.see('上锁，看电机怎么停'); await asyncio.sleep(.5); o['armed'] = False
+async def brake(b):
+    async with BK(b) as s:
+        await s.p.screenshot(path='/tmp/shot_intro.png', full_page=True); await begin(s); await fly(s, '/tmp/shot_thr.png'); await s.see('第 1 轮完成', 20); await s.see('第 2 轮：切到增稳模式'); await fly(s); await s.see('刹车的手感', 20)
+        await s.p.screenshot(path='/tmp/shot_feel.png', full_page=True); await s.key('2'); await s.see('怠速稳不稳'); await s.key('Enter'); await s.see('测试结束', 20); q = await s.p.inner_text('#body'); assert '自动判断：正常' in q, q
+        async with s.p.expect_download() as d: await s.key('s')
+        dl = await d.value; t = open(await dl.path(), encoding='utf-8').read(); open('/tmp/brake.txt', 'w').write(t); assert dl.suggested_filename.startswith('web_brake_20')
+        assert t.count('ms 12 A stopped') >= 8 and '刹车 1：477 ms 12 A stopped\n' in t and '怠速 1=699' in t and not s.fc.cmds and not s.fc.writes and s.fc.cmdlog.count('uavcan status') == 2, s.fc.cmdlog
+async def brakebad(b):                                       # 一个电机没停稳，一个没有记录
+    async with BK(b, brake=(1900, 19, 'time limit'), nobrake=[3]) as s:
+        await begin(s); await fly(s); await s.see('第 2 轮：切到', 40); await fly(s); await s.see('刹车的手感', 40); await s.key('3'); await asyncio.sleep(.4); await s.key('Escape'); await s.see('测试结束', 20)
+        t = await s.p.inner_text('#body'); assert '有异常' in t and '超时还没停稳' in t and '没有刹车记录：电机 3' in t, t
+async def brakespace(b):                                     # 空格 = 紧急上锁；别的键无效；随后还能重做
+    async with BK(b) as s:
+        await begin(s); await s.key('Space'); await s.see('紧急上锁'); await s.key('Enter'); await s.see('轮：切到增稳', 20); s.fc.o['armed'] = True; await s.see('推油门到绿色'); await s.key('Escape'); await s.key('Enter'); await asyncio.sleep(.3); assert s.fc.o['armed']
+        t = time.time(); await s.key('Space'); await asyncio.sleep(.1); assert not s.fc.o['armed']; await s.see('紧急上锁'); assert '飞控已上锁' in await s.p.inner_text('#body'); await s.key('Enter'); await s.see('轮：切到增稳', 20)
+async def brakeauto(b):                                      # 不推油门，10 秒自动上锁：自己重来，不把这次的记录算进下一轮
+    async with BK(b) as s: await begin(s); s.fc.o['armed'] = True; await s.see('自动上锁', 20); await s.see('第 1 轮：切到增稳', 20); s.fc.o['brake'] = (300, 9, 'stopped'); await fly(s); await s.see('第 1 轮完成', 20); t = await s.p.inner_text('#body'); assert t.count('0.32 秒') == 4, t      # 显示最近一条
+async def brakeusb(b):                                       # 解锁时 USB 断开：明确告诉你电机不会自己停
+    async with BK(b) as s:
+        await begin(s); s.fc.o['armed'] = True; await s.see('推油门到绿色'); await s.p.evaluate('__gone()'); await s.see('电机不会自己停'); await s.p.screenshot(path='/tmp/shot_usb.png'); assert s.fc.o['armed'] and '马上用遥控器' in await s.p.inner_text('#body'); s.fc.o['armed'] = False; await s.key('Enter'); await s.see('轮：切到增稳', 30)
+async def brakestuck(b):
+    async with BK(b, stuck=[2]) as s: await begin(s); s.fc.o['armed'] = True; await s.see('有电机没转', 15); assert '电机 2' in await s.p.inner_text('#body'); s.fc.o['armed'] = False; await s.see('解锁后没有转起来'); await s.key('Escape'); await s.see('测试结束')
+async def brakestall(b):                                     # 推油门时一个电机真停了：要报出来，别的不能误报
+    async with BK(b) as s:
+        await begin(s); o = s.fc.o; o['armed'] = True; await s.see('推油门到绿色区域'); o['stuck'] = [2]; await asyncio.sleep(2.5); o['thr'] = 33.; await s.see('油门收到底'); o['thr'] = 0.; await s.see('上锁，看电机怎么停'); o['armed'] = False
+        await s.see('第 1 轮完成', 20); t = await s.p.inner_text('#body'); assert '解锁后停转：电机 2\n' in t, t
+async def brakepre(b):                                       # 条件不满足就不让开始
+    async with BK(b, pubarm=0, rc=False) as s: await s.key('Enter'); await s.see('没有收到遥控器'); s.fc.o['rc'] = True; await asyncio.sleep(.5); await s.key('Enter'); await s.see('飞控参数不对'); assert not s.fc.cmdlog
+    async with BK(b, mode=3, shell=False) as s: await s.key('Enter'); await s.see('最后确认', 30); await s.key('Enter'); await s.see('控制台没有正常回答', 20); await s.key('Enter'); await s.see('测试结束')
+    async with BK(b, mode=3) as s: await begin(s); s.fc.o['armed'] = True; await s.see('模式不对'); s.fc.o['armed'] = False; await s.see('不是增稳模式')
+async def gps(b):                                            # 室内解不了锁：临时关 GPS，全断电，重连后立刻自动改回
+    async with BK(b, badgps=True) as s:
+        await s.key('Enter'); await s.see('不让解锁', 30); await s.key('Enter'); await s.see('现在全断电', 20); assert s.fc.writes == [0]; await s.key('Enter'); await s.see('没有全断电'); await s.key('Enter'); await s.see('现在全断电')
+        await s.p.evaluate('__gone()'); s.fc.o['gps'] = False; await asyncio.sleep(.4); await s.key('Enter'); await s.see('最后确认', 40); assert s.fc.writes == [0, 201] and s.fc.gpscfg == 201
+    async with BK(b, badgps=True) as s:                      # 中途不做了：改回来
+        await s.key('Enter'); await s.see('不让解锁', 30); await s.key('Enter'); await s.see('现在全断电', 20); await s.key('Escape'); await s.see('测试结束', 20); assert s.fc.writes == [0, 201]
 async def armed0(b):
     async with S(b, armed=True) as s: await asyncio.sleep(.4); await s.key('Enter'); await s.see('解锁状态'); assert not s.fc.cmds; s.fc.o['armed'] = False; await asyncio.sleep(1.2); await s.key('Enter'); await s.see('最后确认')
 async def armed1(b):
@@ -137,7 +181,7 @@ async def update(b):                                          # 网址方式：�
         open(d + '/version.json', 'w').write('{"version":"9.9.9"}'); await p.reload(); await w('下载失败')        # 网页还是旧的：版本对不上，不换
         open(d + '/index.html', 'w').write(cur.replace("VER='" + V, "VER='9.9.9")); await p.reload(); await w('v9.9.9（最新'); await cx.set_offline(True); await p.reload(); await w('9.9.9（没有网络')
     finally: sv.shutdown(); await cx.close()
-ALL = [full, space, button, hidden, blur, crash, frozen, unplug, rpm, rpmbad, armed0, armed1, nopower, nostart, wrong, deny, mute, cancel, hold, noport, upload, update]
+ALL = [full, space, button, hidden, blur, crash, frozen, unplug, rpm, rpmbad, brake, brakebad, brakespace, brakeauto, brakeusb, brakestuck, brakestall, brakepre, gps, armed0, armed1, nopower, nostart, wrong, deny, mute, cancel, hold, noport, upload, update]
 async def main():
     bad = 0; sem = asyncio.Semaphore(8); pick = [f for f in ALL if len(sys.argv) < 2 or f.__name__ in sys.argv[1:]]
     async with async_playwright() as pw:
