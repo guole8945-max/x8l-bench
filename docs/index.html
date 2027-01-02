@@ -44,7 +44,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;max-height:260px;
 </main><button id="stop" hidden><kbd>空格</kbd>立即停止电机</button>
 <script>
 'use strict';
-const VER='0.2.0';
+const VER='0.2.1';
 /* ---------- 常量：改动前请看 README 的“安全设计” ---------- */
 const HOLD_S=0.7,          // 每条指令在飞控里的有效时间。网页没了，飞控到时间自己停电机（飞控自带上限 3 秒）
       SEND_MS=200,         // 重发间隔
@@ -93,7 +93,7 @@ addEventListener('keydown',e=>{
 addEventListener('keyup',e=>{if(e.code==='Space'&&e.target.tagName==='BUTTON')e.preventDefault()},true);
 
 /* ---------- MAVLink ---------- */
-const EX={0:50,20:214,22:220,76:152,77:143,148:178,253:83,290:251,291:10};
+const EX={0:50,20:214,21:159,22:220,76:152,77:143,148:178,253:83,290:251,291:10};
 function crc(b,s,e,x){let c=0xffff;const a=v=>{let t=(v^c)&255;t=(t^(t<<4))&255;c=((c>>8)^(t<<8)^(t<<3)^(t>>4))&0xffff};for(let i=s;i<e;i++)a(b[i]);a(x);return c}
 let seq=0;
 function pack(id,p){let n=p.length;while(n>1&&!p[n-1])n--;const b=new Uint8Array(12+n);b.set([0xfd,n,0,0,seq++&255,255,190,id&255,id>>8&255,id>>16&255]);b.set(p.subarray(0,n),10);const c=crc(b,1,10+n,EX[id]);b[10+n]=c&255;b[11+n]=c>>8;return b}
@@ -101,6 +101,7 @@ const buf=n=>{const a=new Uint8Array(n);return[a,new DataView(a.buffer)]};
 const mHB=()=>{const[a]=buf(9);a[4]=6;a[5]=8;a[7]=4;a[8]=3;return pack(0,a)};
 function mCmd(cmd,p){const[a,v]=buf(33);p.forEach((x,i)=>v.setFloat32(i*4,x,true));v.setUint16(28,cmd,true);a[30]=fc.sys;a[31]=1;return pack(76,a)}
 function mParam(n,c=1){const[a,v]=buf(20);v.setInt16(0,-1,true);a[2]=fc.sys;a[3]=c;for(let i=0;i<n.length;i++)a[4+i]=n.charCodeAt(i);return pack(20,a)}
+const mList=c=>{const[a]=buf(2);a[0]=fc.sys;a[1]=c;return pack(21,a)};
 /* 310 = MAV_CMD_ACTUATOR_TEST。飞控解锁时会拒绝；不需要解锁 */
 const mRun=(m,v)=>mCmd(310,[Math.min(v,MAX_V),HOLD_S,0,0,m,0,0]), mOff=m=>mCmd(310,[NaN,0,0,0,m,0,0]);
 
@@ -164,7 +165,7 @@ function throttle(m,rpm){
   const x=(out-lo)/(hi-lo),v=f>0&&f<=1?f*x*x+(1-f)*x:x;
   return Number.isFinite(v)?v:null;
 }
-async function readPar(n,c=1){const k=(c===1?'':c-20+':')+n;for(let i=0;i<4&&!(k in fc.par);i++){tx(mParam(n,c),true);await until(()=>k in fc.par,c===1?400:900)}return k in fc.par}
+async function readPar(n){for(let i=0;i<4&&!(n in fc.par);i++){tx(mParam(n),true);await until(()=>n in fc.par,400)}return n in fc.par}   // 只读飞控自己的
 /* ---------- 转动 ---------- */
 let spin=null;
 function send(){                                   // 每次只在上一批已经写出去时才发，绝不积压
@@ -251,7 +252,13 @@ async function connect(){
     if(k==='Escape')return false;all=k==='KeyR';
   }
 }
-async function escRange(){let ok=true;for(const m of[1,2,3,4])for(const n of['MOT_RPM_MIN','MOT_RPM_MAX'])ok=ok&&await readPar(n,20+m);return ok}
+/* 读电调参数只能用“列出全部”（消息 21），不能按名字读（消息 20）：飞控重启后第一次找某个电调时要先数它有几个参数，
+   那一次请求会被丢掉；按名字读时，飞控会一直等这个丢掉的应答，后面排队的全部卡住 */
+async function escRange(){
+  const has=m=>m+':MOT_RPM_MIN' in fc.par&&m+':MOT_RPM_MAX' in fc.par,T=[1,2,3,4].filter(m=>!has(m));
+  for(const m of T){for(let i=0;i<6&&!has(m);i++){tx(mList(20+m),true);await until(()=>has(m),1500)}if(!has(m))break}   // 有一个读不到就不用再等别的
+  if(T.length)log('电调转速范围：'+[1,2,3,4].map(m=>m+'='+(has(m)?fc.par[m+':MOT_RPM_MIN']+'～'+fc.par[m+':MOT_RPM_MAX']:'没读到')).join('，'));
+  return[1,2,3,4].every(has)}
 async function ready(){                            // 每次转之前都查
   for(;;){
     if(!port&&!await connect())return false;

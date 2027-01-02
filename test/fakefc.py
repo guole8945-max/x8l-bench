@@ -9,7 +9,7 @@ class FC:
     def __init__(s, **o):
         s.o = dict(armed=False, online=15, volt=24.5, ec=(700, 7500), fac=0., esc=None, dead=[], cross={}, deny=False, mute=False); s.o.update(o)
         s.mav = mv.MAVLink(None, 1, 1); s.rx = mv.MAVLink(None); s.rx.robust_parsing = True
-        s.val, s.until, s.rpm = {}, 0, [0.] * 4; s.cmds, s.hist, s.last, s.launched = [], [], time.time(), False; s.on = [0] * 4; s.t1 = s.t2 = 0; s.out = b''
+        s.val, s.until, s.rpm = {}, 0, [0.] * 4; s.cmds, s.hist, s.last, s.launched = [], [], time.time(), False; s.on = [0] * 4; s.t1 = s.t2 = 0; s.out = b''; s.counted = {}
     def raw(s, i, p, extra):
         p = p.rstrip(b'\0') or b'\0'; h = struct.pack('<BBBBBBHB', len(p), 0, 0, s.mav.seq, 1, 1, i & 65535, 0); s.mav.seq = (s.mav.seq + 1) & 255
         c = x25crc(h + p); c.accumulate(bytes([extra])); return b'\xfd' + h + p + struct.pack('<H', c.crc)
@@ -19,13 +19,16 @@ class FC:
             t = m.get_type()
             if t == 'HEARTBEAT': s.launched = True           # 真飞控也是收到心跳才启动 USB 上的 MAVLink
             elif t == 'PARAM_REQUEST_READ':
-                if m.target_component != 1:                   # 电调参数：只在全行程油门时读，只读这两个
-                    assert s.o['ec'][1] > 8000 and m.param_id in ('MOT_RPM_MIN', 'MOT_RPM_MAX') and 21 <= m.target_component <= 24
-                    if s.o['esc']:
-                        q = mv.MAVLink(None, 1, m.target_component); s.out += mv.MAVLink_param_value_message(m.param_id.encode(), struct.unpack('<f', struct.pack('<i', s.o['esc'][m.param_id == 'MOT_RPM_MAX']))[0], 6, 12, 2).pack(q)
-                    continue
+                if m.target_component != 1: raise AssertionError('按名字读电调参数会让飞控卡住，要用 PARAM_REQUEST_LIST')
                 v = dict({'COM_MOT_TEST_EN': 1, 'THR_MDL_FAC': float(s.o['fac']), 'UAVCAN_PUB_ARM': 0}, **{'UAVCAN_EC_M%s%d' % (a, k): s.o['ec'][a == 'AX'] for a in ('IN', 'AX') for k in (1, 2, 3, 4)})[m.param_id]
                 f = isinstance(v, float); s.send(mv.MAVLink_param_value_message(m.param_id.encode(), v if f else struct.unpack('<f', struct.pack('<i', v))[0], 9 if f else 6, 900, 65535))
+            elif t == 'PARAM_REQUEST_LIST':                   # 电调参数。照抄 uavcan_main.cpp：第一次只数个数，不应答
+                n = m.target_component; assert s.o['ec'][1] > 8000 and 21 <= n <= 24
+                if s.o['esc'] and n in s.counted and time.time() > s.counted[n]:
+                    q = mv.MAVLink(None, 1, n)
+                    for k, (a, v) in enumerate((('ESC_POSITION', n - 20), ('TILT_SERIAL', 1), ('MOT_RPM_MIN', s.o['esc'][0]), ('MOT_RPM_MAX', s.o['esc'][1]))):
+                        s.out += mv.MAVLink_param_value_message(a.encode(), struct.unpack('<f', struct.pack('<i', v))[0], 6, 13, k).pack(q)
+                elif s.o['esc']: s.counted.setdefault(n, time.time() + .3)
             elif t == 'COMMAND_LONG': s.cmd(m)
             else: raise AssertionError('网页发了不该发的消息 ' + t)
     def cmd(s, m):
