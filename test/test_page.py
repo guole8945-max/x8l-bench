@@ -140,8 +140,8 @@ async def propidle(b):                                       # 解锁测试：�
     async with BK(b, props=[3]) as s: await begin(s); s.fc.o['armed'] = True; await s.see('像是装了桨', 10); assert not s.fc.o['armed'] and '像是装了桨：电机 3' in await s.p.evaluate("document.getElementById('log').textContent"); assert s.fc.cmds[-1][1] == 400; await s.key('Escape'); await s.see('测试结束')
 async def proplock(b):                                       # 带桨运转锁着；去掉锁以后，单独确认、默认 1000、最高 1500、不做无桨检测
     async with S(b) as s:
-        G = "()=>[1,2].map(m=>document.getElementById('bug'+m).getAttribute('transform')+document.getElementById('nd'+m).style.transform)"
-        for v in ('1000', '1500', '2000'): await s.p.check('#opt input[value="%s"]' % v); assert await s.p.evaluate(G) == ['rotate(45 100 100)rotate(0deg)', 'rotate(-45 100 100)rotate(0deg)'], await s.p.evaluate(G)      # 目标固定在 45°，0 转竖直
+        G = "()=>[1,2].map(m=>document.getElementById('bug'+m).getAttribute('transform')+document.getElementById('nd'+m).getAttribute('transform')+document.getElementById('tg'+m).textContent)"
+        for v in ('1000', '1500', '2000'): await s.p.check('#opt input[value="%s"]' % v); assert await s.p.evaluate(G) == ['rotate(45 100 100)rotate(0.00 100 100)' + v, 'rotate(-45 100 100)rotate(0.00 100 100)-' + v], await s.p.evaluate(G)      # 目标固定在 45°，0 转竖直
         await s.key('Escape'); await s.see('选一个测试'); await s.key('4'); await s.see('现在不能用'); await s.key('Enter'); await s.see('选一个测试'); assert not s.fc.cmds
     t = open(ROOT + '/index.html', encoding='utf-8').read(); i = t.index("const PROP_LOCK='"); j = t.index("';", i); d = tempfile.mkdtemp(); open(d + '/index.html', 'w').write(t[:i] + "const PROP_LOCK='" + t[j:])
     async with S(b, test='4', url='file://' + d + '/index.html', props=[1, 2, 3, 4], ec=(1, 8191), esc=(700, 7500)) as s:
@@ -185,6 +185,18 @@ async def usbreboot(b):                                      # 重启了但没�
         await s.key('Enter'); await s.see('飞控是解锁状态'); s.fc.o['armed'] = False; s.fc.o['volt'] = 0.; await asyncio.sleep(1.2); await s.key('Enter'); await s.see('没有看到动力电', 20); s.fc.o['volt'] = 24.; await asyncio.sleep(.5); await s.key('Enter')
         for n in range(1, 4): await pull(s, n)
         await s.see('测试结束', 40); assert '飞控重启过' in await s.p.inner_text('#body')
+async def smooth(b):                                        # 起转时页面不抖，指针不先摆一下再归零；右摆为正，左摆为负
+    async with S(b, ec=(1, 8191), esc=(700, 7500)) as s:
+        y = await s.p.evaluate("[...document.querySelectorAll('#opt input')].map(x=>[x.value,x.getBoundingClientRect().top])"); y = dict(y); assert y['1'] == y['all'] < y['1000'] == y['1500'] == y['2000'], y
+        await s.p.screenshot(path='/tmp/shot_opt.png')
+        await s.go(['1', '2', '3', '4', 'all']); await s.p.evaluate("()=>{window.__f=[];const g=()=>{const t=document.getElementById('title').textContent,q=m=>+document.getElementById('nd'+m).getAttribute('transform').match(/-?[\\d.]+/)[0];__f.push([t,document.getElementById('air').getBoundingClientRect().top,q(1),q(2),document.getElementById('ac1').textContent,document.getElementById('ac2').textContent]);requestAnimationFrame(g)};g()}")
+        await s.key('Enter')
+        for i in range(4): await s.see(('顺', '逆')[i % 2] + '时针吗', 40); await s.key('Enter')
+        await s.see('四个电机一起转正在转', 20); await asyncio.sleep(2); await s.p.screenshot(path='/tmp/shot_fan.png'); f = await s.p.evaluate('__f')
+        for name, c in (('电机 1（右前）', 2), ('电机 2（右后）', 3)):
+            w = [x for x in f if x[0].startswith(name) and ('秒后开始' in x[0] or '正在转' in x[0])]; assert len({x[1] for x in w}) == 1, {x[1] for x in w}
+            a = [abs(x[c]) for x in w]; assert max(a) > 43 and all(q >= p - .6 for p, q in zip(a, a[1:])), '指针往回摆'; assert (w[-1][c] > 0) == (c == 2)
+        assert f[-1][4] == '1499' and f[-1][5] == '-1499', f[-1]
 async def armed0(b):
     async with S(b, armed=True) as s: await asyncio.sleep(.4); await s.key('Enter'); await s.see('解锁状态'); assert not s.fc.cmds; s.fc.o['armed'] = False; await asyncio.sleep(1.2); await s.key('Enter'); await s.see('最后确认')
 async def armed1(b):
@@ -236,7 +248,7 @@ async def update(b):                                          # 网址方式：�
         open(d + '/version.json', 'w').write('{"version":"9.9.9"}'); await p.reload(); await w('下载失败')        # 网页还是旧的：版本对不上，不换
         open(d + '/index.html', 'w').write(cur.replace("VER='" + V, "VER='9.9.9")); await p.reload(); await w('v9.9.9（最新'); await cx.set_offline(True); await p.reload(); await w('9.9.9（没有网络')
     finally: sv.shutdown(); await cx.close()
-ALL = [full, space, button, hidden, blur, crash, frozen, unplug, rpm, rpmbad, brake, brakebad, brakespace, brakeauto, brakeusb, brakestuck, brakestall, brakepre, gps, propstop, propidle, proplock, usb, usbguard, usbcrash, usbreboot, armed0, armed1, nopower, nostart, wrong, deny, mute, cancel, hold, noport, upload, update]
+ALL = [full, space, button, hidden, blur, crash, frozen, unplug, rpm, rpmbad, brake, brakebad, brakespace, brakeauto, brakeusb, brakestuck, brakestall, brakepre, gps, smooth, propstop, propidle, proplock, usb, usbguard, usbcrash, usbreboot, armed0, armed1, nopower, nostart, wrong, deny, mute, cancel, hold, noport, upload, update]
 async def main():
     bad = 0; sem = asyncio.Semaphore(8); pick = [f for f in ALL if len(sys.argv) < 2 or f.__name__ in sys.argv[1:]]
     async with async_playwright() as pw:
