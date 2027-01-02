@@ -45,7 +45,7 @@ class FC:
             if t == 'HEARTBEAT': s.launched = True           # 真飞控也是收到心跳才启动 USB 上的 MAVLink
             elif t == 'PARAM_REQUEST_READ':
                 if m.target_component != 1: raise AssertionError('按名字读电调参数会让飞控卡住，要用 PARAM_REQUEST_LIST')
-                v = dict({'COM_MOT_TEST_EN': 1, 'THR_MDL_FAC': float(s.o['fac']), 'UAVCAN_PUB_ARM': s.o['pubarm'], 'COM_DISARM_PRFLT': 10., 'MPC_MANTHR_MIN': .08, 'GPS_1_CONFIG': s.gpscfg}, **{'UAVCAN_EC_M%s%d' % (a, k): s.o['ec'][a == 'AX'] for a in ('IN', 'AX') for k in (1, 2, 3, 4)})[m.param_id]
+                v = dict({'COM_MOT_TEST_EN': 1, 'THR_MDL_FAC': float(s.o['fac']), 'UAVCAN_PUB_ARM': s.o['pubarm'], 'COM_DISARM_PRFLT': 10., 'MPC_MANTHR_MIN': .08, 'MPC_THR_HOVER': .5, 'MPC_THR_MAX': 1., 'MPC_THR_CURVE': 0, 'GPS_1_CONFIG': s.gpscfg}, **{'UAVCAN_EC_M%s%d' % (a, k): s.o['ec'][a == 'AX'] for a in ('IN', 'AX') for k in (1, 2, 3, 4)})[m.param_id]
                 f = isinstance(v, float); s.send(mv.MAVLink_param_value_message(m.param_id.encode(), v if f else struct.unpack('<f', struct.pack('<i', v))[0], 9 if f else 6, 900, 65535))
             elif t == 'PARAM_REQUEST_LIST':                   # 电调参数。照抄 uavcan_main.cpp：第一次只数个数，不应答
                 n = m.target_component; assert s.o['ec'][1] > 8000 and 21 <= n <= 24

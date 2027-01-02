@@ -80,7 +80,7 @@ async def rpm(b):                                            # 目标转速换�
     out = []
     for o, t in ((dict(), 1000), (dict(fac=.3), 2000), (dict(ec=(1, 8191), esc=(700, 7500)), 1500), (dict(ec=(1, 8191), esc=(600, 7500)), 1000)):
         async with S(b, **o) as s:
-            await s.p.check('#opt input[value="%d"]' % t); await s.spin('1'); await asyncio.sleep(.8); assert abs(s.fc.rpm[0] - t) < 8, (o, t, s.fc.rpm[0]); assert abs(int(await s.p.inner_text('#ac1')) - t) < 9 and await s.p.inner_text('#tg1') == str(t); out.append(round(s.fc.rpm[0]))
+            await s.p.check('#opt input[value="%d"]' % t); await s.spin('1'); await asyncio.sleep(.8); assert abs(s.fc.rpm[0] - t) < 8, (o, t, s.fc.rpm[0]); assert abs(int(await s.p.inner_text('#ac1')) - t) < 9 and '目标 %d 转' % t in await s.p.inner_text('#ref'); out.append(round(s.fc.rpm[0]))
             if t == 2000: await s.p.screenshot(path='/tmp/shot_dial.png'); x = await s.p.inner_text('#el1'); assert '0.04 A' in x and '无数据' in x
     return out
 async def rpmbad(b):                                         # 换算不了或超过油门上限：不转
@@ -92,7 +92,8 @@ def BK(b, **o): return S(b, test='2', **dict(dict(ec=(1, 8191), esc=(700, 7500),
 async def begin(s): await s.key('Enter'); await s.see('最后确认', 30); assert not s.fc.cmdlog; await s.key('Enter'); await s.see('轮：切到增稳模式', 20)
 async def fly(s, shot=''):                                   # 你拿着遥控器做的动作
     o = s.fc.o; o['armed'] = True; await s.see('看怠速'); await s.see('推油门到绿色区域'); o['thr'] = 33.; await asyncio.sleep(1)
-    if shot: await s.p.screenshot(path=shot)
+    b = await s.p.evaluate("[1,2].map(m=>+document.getElementById('bug'+m).getAttribute('transform').match(/-?[\\d.]+/)[0])"); assert abs(b[0] - 28.3) < 1 and abs(b[0] + b[1]) < .5, b      # 油门杆 33%：目标约 3150 转，90° 是 10000 转
+    if shot: await s.p.screenshot(path=shot, full_page=True)
     await s.see('油门收到底'); o['thr'] = 0.; await s.see('上锁，看电机怎么停'); await asyncio.sleep(.5); o['armed'] = False
 async def brake(b):
     async with BK(b) as s:
@@ -119,7 +120,7 @@ async def brakestuck(b):
     async with BK(b, stuck=[2]) as s: await begin(s); s.fc.o['armed'] = True; await s.see('有电机没转', 15); assert '电机 2' in await s.p.inner_text('#body'); s.fc.o['armed'] = False; await s.see('解锁后没有转起来'); await s.key('Escape'); await s.see('测试结束')
 async def brakestall(b):                                     # 推油门时一个电机真停了：要报出来，别的不能误报
     async with BK(b) as s:
-        await begin(s); o = s.fc.o; o['armed'] = True; await s.see('推油门到绿色区域'); o['stuck'] = [2]; await asyncio.sleep(2.5); o['thr'] = 33.; await s.see('油门收到底'); o['thr'] = 0.; await s.see('上锁，看电机怎么停'); o['armed'] = False
+        await begin(s); o = s.fc.o; o['armed'] = True; await s.see('推油门到绿色区域'); o['stuck'] = [2]; await asyncio.sleep(2.5); o['thr'] = 33.; await s.see('油门收到底'); c = await s.p.evaluate("[1,2,3,4].map(m=>document.getElementById('m'+m).className.includes('bad')+document.getElementById('st'+m).textContent)"); assert c == ['false', 'true没有转', 'false', 'false'], c; await s.p.screenshot(path='/tmp/shot_stall.png', full_page=True); o['thr'] = 0.; await s.see('上锁，看电机怎么停'); o['armed'] = False
         await s.see('第 1 轮完成', 20); t = await s.p.inner_text('#body'); assert '解锁后停转：电机 2\n' in t, t
 async def brakepre(b):                                       # 条件不满足就不让开始
     async with BK(b, pubarm=0, rc=False) as s: await s.key('Enter'); await s.see('没有收到遥控器'); s.fc.o['rc'] = True; await asyncio.sleep(.5); await s.key('Enter'); await s.see('飞控参数不对'); assert not s.fc.cmdlog
@@ -140,8 +141,8 @@ async def propidle(b):                                       # 解锁测试：�
     async with BK(b, props=[3]) as s: await begin(s); s.fc.o['armed'] = True; await s.see('像是装了桨', 10); assert not s.fc.o['armed'] and '像是装了桨：电机 3' in await s.p.evaluate("document.getElementById('log').textContent"); assert s.fc.cmds[-1][1] == 400; await s.key('Escape'); await s.see('测试结束')
 async def proplock(b):                                       # 带桨运转锁着；去掉锁以后，单独确认、默认 1000、最高 1500、不做无桨检测
     async with S(b) as s:
-        G = "()=>[1,2].map(m=>document.getElementById('bug'+m).getAttribute('transform')+document.getElementById('nd'+m).getAttribute('transform')+document.getElementById('tg'+m).textContent)"
-        for v in ('1000', '1500', '2000'): await s.p.check('#opt input[value="%s"]' % v); assert await s.p.evaluate(G) == ['rotate(45 100 100)rotate(0.00 100 100)' + v, 'rotate(-45 100 100)rotate(0.00 100 100)-' + v], await s.p.evaluate(G)      # 目标固定在 45°，0 转竖直
+        G = "()=>[1,2].map(m=>document.getElementById('bug'+m).getAttribute('transform')+document.getElementById('nd'+m).getAttribute('transform'))"
+        for v in ('1000', '1500', '2000'): await s.p.check('#opt input[value="%s"]' % v); assert await s.p.evaluate(G) == ['rotate(45 100 100)rotate(0.00 100 100)', 'rotate(-45 100 100)rotate(0.00 100 100)'], await s.p.evaluate(G)      # 目标固定在 45°，0 转竖直
         await s.key('Escape'); await s.see('选一个测试'); await s.key('4'); await s.see('现在不能用'); await s.key('Enter'); await s.see('选一个测试'); assert not s.fc.cmds
     t = open(ROOT + '/index.html', encoding='utf-8').read(); i = t.index("const PROP_LOCK='"); j = t.index("';", i); d = tempfile.mkdtemp(); open(d + '/index.html', 'w').write(t[:i] + "const PROP_LOCK='" + t[j:])
     async with S(b, test='4', url='file://' + d + '/index.html', props=[1, 2, 3, 4], ec=(1, 8191), esc=(700, 7500)) as s:
@@ -192,11 +193,15 @@ async def smooth(b):                                        # 起转时页面不
         await s.go(['1', '2', '3', '4', 'all']); await s.p.evaluate("()=>{window.__f=[];const g=()=>{const t=document.getElementById('title').textContent,q=m=>+document.getElementById('nd'+m).getAttribute('transform').match(/-?[\\d.]+/)[0];__f.push([t,document.getElementById('air').getBoundingClientRect().top,q(1),q(2),document.getElementById('ac1').textContent,document.getElementById('ac2').textContent]);requestAnimationFrame(g)};g()}")
         await s.key('Enter')
         for i in range(4): await s.see(('顺', '逆')[i % 2] + '时针吗', 40); await s.key('Enter')
-        await s.see('四个电机一起转正在转', 20); await asyncio.sleep(2); await s.p.screenshot(path='/tmp/shot_fan.png'); f = await s.p.evaluate('__f')
+        await s.see('四个电机一起转正在转', 20); await asyncio.sleep(2); await s.p.screenshot(path='/tmp/shot_fan.png', full_page=True); f = await s.p.evaluate('__f')
         for name, c in (('电机 1（右前）', 2), ('电机 2（右后）', 3)):
             w = [x for x in f if x[0].startswith(name) and ('秒后开始' in x[0] or '正在转' in x[0])]; assert len({x[1] for x in w}) == 1, {x[1] for x in w}
             a = [abs(x[c]) for x in w]; assert max(a) > 43 and all(q >= p - .6 for p, q in zip(a, a[1:])), '指针往回摆'; assert (w[-1][c] > 0) == (c == 2)
-        assert f[-1][4] == '1499' and f[-1][5] == '-1499', f[-1]
+        assert f[-1][4] == f[-1][5] == '1499', f[-1]                # 都不带负号
+        q = await s.p.evaluate("[1,2,3,4].map(m=>{const c=document.getElementById('m'+m);return [c.className,c.querySelector('svg').getBoundingClientRect().left>c.querySelector('b').getBoundingClientRect().left]})"); assert q == [['m R run', True], ['m R run', True], ['m run', False], ['m run', False]], q
+        A = "()=>new Promise(r=>{const g=m=>+document.getElementById('gh'+m).getAttribute('transform').match(/-?[\\d.]+/)[0],a=[g(1),g(2)];setTimeout(()=>r([((g(1)-a[0])%360+360)%360,((g(2)-a[1])%360+360)%360]),150)})"
+        d = await s.p.evaluate(A); assert 5 < d[0] < 180 < d[1] < 355, d     # 1 顺时针、2 逆时针
+        await s.p.keyboard.press('Space'); await asyncio.sleep(2); assert await s.p.evaluate("document.querySelectorAll('.m.run').length") == 0
 async def armed0(b):
     async with S(b, armed=True) as s: await asyncio.sleep(.4); await s.key('Enter'); await s.see('解锁状态'); assert not s.fc.cmds; s.fc.o['armed'] = False; await asyncio.sleep(1.2); await s.key('Enter'); await s.see('最后确认')
 async def armed1(b):
