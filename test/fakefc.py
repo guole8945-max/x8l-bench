@@ -7,7 +7,7 @@ from pymavlink.generator.mavcrc import x25crc
 
 class FC:
     def __init__(s, **o):
-        s.o = dict(armed=False, online=15, volt=24.5, ec=(700, 7500), fac=0., esc=None, dead=[], cross={}, deny=False, mute=False, mode=7, thr=0., rc=True, gps=True, badgps=False, pubarm=0, brake=(456, 12, 'stopped'), nobrake=[], stuck=[], shell=True); s.o.update(o)
+        s.o = dict(armed=False, online=15, volt=24.5, ec=(700, 7500), fac=0., esc=None, dead=[], cross={}, deny=False, mute=False, mode=7, thr=0., rc=True, gps=True, badgps=False, pubarm=0, brake=(456, 12, 'stopped'), nobrake=[], stuck=[], shell=True, props=[]); s.o.update(o)
         s.mav = mv.MAVLink(None, 1, 1); s.rx = mv.MAVLink(None); s.rx.robust_parsing = True
         s.val, s.until, s.rpm = {}, 0, [0.] * 4; s.cmds, s.hist, s.last, s.launched = [], [], time.time(), False; s.on = [0] * 4; s.t1 = s.t2 = 0; s.out = b''; s.counted = {}; s.gpscfg = 201; s.cons = ['boot line %d' % k for k in range(30)]; s.sh = s.shout = ''; s.shopen = False; s.was = False; s.ta = 0; s.flown = False; s.t3 = s.t4 = 0; s.writes = []; s.frames = 100000; s.cmdlog = []
     def raw(s, i, p, extra):
@@ -20,7 +20,7 @@ class FC:
             if t == 'HEARTBEAT': s.launched = True           # 真飞控也是收到心跳才启动 USB 上的 MAVLink
             elif t == 'PARAM_REQUEST_READ':
                 if m.target_component != 1: raise AssertionError('按名字读电调参数会让飞控卡住，要用 PARAM_REQUEST_LIST')
-                v = dict({'COM_MOT_TEST_EN': 1, 'THR_MDL_FAC': float(s.o['fac']), 'UAVCAN_PUB_ARM': s.o['pubarm'], 'COM_DISARM_PRFLT': 10., 'GPS_1_CONFIG': s.gpscfg}, **{'UAVCAN_EC_M%s%d' % (a, k): s.o['ec'][a == 'AX'] for a in ('IN', 'AX') for k in (1, 2, 3, 4)})[m.param_id]
+                v = dict({'COM_MOT_TEST_EN': 1, 'THR_MDL_FAC': float(s.o['fac']), 'UAVCAN_PUB_ARM': s.o['pubarm'], 'COM_DISARM_PRFLT': 10., 'MPC_MANTHR_MIN': .08, 'GPS_1_CONFIG': s.gpscfg}, **{'UAVCAN_EC_M%s%d' % (a, k): s.o['ec'][a == 'AX'] for a in ('IN', 'AX') for k in (1, 2, 3, 4)})[m.param_id]
                 f = isinstance(v, float); s.send(mv.MAVLink_param_value_message(m.param_id.encode(), v if f else struct.unpack('<f', struct.pack('<i', v))[0], 9 if f else 6, 900, 65535))
             elif t == 'PARAM_REQUEST_LIST':                   # 电调参数。照抄 uavcan_main.cpp：第一次只数个数，不应答
                 n = m.target_component; assert s.o['ec'][1] > 8000 and 21 <= n <= 24
@@ -84,7 +84,7 @@ class FC:
         for k in range(4):
             on = k + 1 in s.val and k + 1 not in s.o['dead'] and now - s.on[k] > .4; on = on or s.o['cross'].get(k + 1) in s.val
             v = next((x for x in s.val.values()), 0); tgt = s.target(v) if on else 0
-            if s.o['armed'] and k + 1 not in s.o['stuck']: tgt = (s.o['esc'] or [700])[0] + s.o['thr'] * (40 + 10 * k); on = True
+            if s.o['armed'] and k + 1 not in s.o['stuck']: tgt = ((s.o['esc'] or [700])[0] + 544) * (.98, 1.06, 1., .93)[k] + s.o['thr'] * (40 + 10 * k)   # 油门收到底仍有 8%; on = True
             elif not on and s.rpm[k] and s.o['esc']: s.rpm[k] = 0       # 油门归零，电调立刻报 0 转
             s.rpm[k] += (tgt - s.rpm[k]) * min(1, dt * (6 if on else 3))
         s.hist.append((now, dict(s.val), list(s.rpm)))
@@ -99,7 +99,7 @@ class FC:
             if now - s.t2 > .1:
                 s.t2 = now; r = [int(x) for x in s.rpm]
                 r = [1123 if k + 1 in s.val and now - s.on[k] < .25 else x for k, x in enumerate(r)]     # 真电调起步前会误报两次
-                s.out += s.raw(291, struct.pack('<Q4i4f4fB', int(now * 1e6), *r, *[s.o['volt']] * 4, *[.5 if x > 100 else float('nan') for x in r], 0), 10)
+                s.out += s.raw(291, struct.pack('<Q4i4f4fB', int(now * 1e6), *r, *[s.o['volt']] * 4, *[1.9e-5 * x + (k + 1 in s.o['props']) * 4.2e-7 * (x / 9.549) ** 3 / .9 / 23.4 if x > 100 else float('nan') for k, x in enumerate(r)], 0), 10)
                 s.out += s.raw(290, struct.pack('<Q4IH4H4hBBBB', int(now * 1e6), 0, 0, 0, 0, 1, 0, 0, 0, 0, *[0] * 4, 0, 4, 4, s.o['online']), 251)
                 s.out += s.raw(30, os.urandom(28), 39)        # 网页不认识的消息，要能跳过
         b, s.out = s.out, b''; return b

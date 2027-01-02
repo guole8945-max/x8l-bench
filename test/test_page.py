@@ -11,11 +11,11 @@ Object.defineProperty(navigator,'serial',{value:{getPorts:async()=>window.__gran
 URL = 'file://' + os.path.realpath(ROOT) + '/index.html'
 
 class S:                                                      # 一个用例：一个网页 + 一个模拟飞控
-    def __init__(s, br, test='1', **o): s.br, s.fc, s.o, s.o2 = br, FC(**o), o, test
+    def __init__(s, br, test='1', url=None, **o): s.br, s.fc, s.o, s.o2, s.url = br, FC(**o), o, test, url or URL
     async def __aenter__(s):
         s.cx = await s.br.new_context(accept_downloads=True); s.p = await s.cx.new_page(); s.errs = []
         s.p.on('pageerror', lambda e: s.errs.append(str(e))); s.p.on('console', lambda m: m.type == 'error' and s.errs.append(m.text))
-        await s.p.expose_function('__tx', lambda b: s.fc.feed(base64.b64decode(b))); await s.p.add_init_script(MOCK); await s.p.goto(URL); await s.see('选一个测试')
+        await s.p.expose_function('__tx', lambda b: s.fc.feed(base64.b64decode(b))); await s.p.add_init_script(MOCK); await s.p.goto(s.url); await s.see('选一个测试')
         s.q = []; s.task = [asyncio.create_task(x) for x in (s.clock(), s.pump())]; await s.menu(s.o2); return s
     async def clock(s):
         while True: s.q.append(s.fc.step()); await asyncio.sleep(.01)
@@ -81,7 +81,7 @@ async def rpm(b):                                            # 目标转速换�
     for o, t in ((dict(), 1000), (dict(fac=.3), 2000), (dict(ec=(1, 8191), esc=(700, 7500)), 1500), (dict(ec=(1, 8191), esc=(600, 7500)), 1000)):
         async with S(b, **o) as s:
             await s.p.check('#opt input[value="%d"]' % t); await s.spin('1'); await asyncio.sleep(.8); assert abs(s.fc.rpm[0] - t) < 8, (o, t, s.fc.rpm[0]); assert abs(int(await s.p.inner_text('#ac1')) - t) < 9 and await s.p.inner_text('#tg1') == str(t); out.append(round(s.fc.rpm[0]))
-            if t == 2000: await s.p.screenshot(path='/tmp/shot_dial.png'); x = await s.p.inner_text('#el1'); assert '0.50 A' in x and '无数据' in x
+            if t == 2000: await s.p.screenshot(path='/tmp/shot_dial.png'); x = await s.p.inner_text('#el1'); assert '0.04 A' in x and '无数据' in x
     return out
 async def rpmbad(b):                                         # 换算不了或超过油门上限：不转
     async with S(b, ec=(1, 8191)) as s: await asyncio.sleep(.4); await s.key('Enter'); await s.see('没有读到电调的转速范围', 30); assert not s.fc.cmds
@@ -98,9 +98,10 @@ async def brake(b):
     async with BK(b) as s:
         await s.p.screenshot(path='/tmp/shot_intro.png', full_page=True); await begin(s); await fly(s, '/tmp/shot_thr.png'); await s.see('第 1 轮完成', 20); await s.see('第 2 轮：切到增稳模式'); await fly(s); await s.see('刹车的手感', 20)
         await s.p.screenshot(path='/tmp/shot_feel.png', full_page=True); await s.key('2'); await s.see('怠速稳不稳'); await s.key('Enter'); await s.see('测试结束', 20); q = await s.p.inner_text('#body'); assert '自动判断：正常' in q, q
+        await s.p.click('#note'); await s.p.keyboard.type('刹车有嗒嗒声 1'); await s.key('Enter'); await s.key('Delete'); await s.p.keyboard.type('$& s'); await asyncio.sleep(.4); assert '上传日志吗' in await s.p.inner_text('#title'); await s.p.screenshot(path='/tmp/shot_note.png', full_page=True); await s.key('Escape')
         async with s.p.expect_download() as d: await s.key('s')
         dl = await d.value; t = open(await dl.path(), encoding='utf-8').read(); open('/tmp/brake.txt', 'w').write(t); assert dl.suggested_filename.startswith('web_brake_20')
-        assert t.count('ms 12 A stopped') >= 8 and '刹车 1：477 ms 12 A stopped\n' in t and '怠速 1=699' in t and not s.fc.cmds and not s.fc.writes and s.fc.cmdlog.count('uavcan status') == 2, s.fc.cmdlog
+        assert t.count('ms 12 A stopped') >= 8 and '刹车 1：477 ms 12 A stopped\n' in t and '怠速 1=1219' in t.replace('=1218', '=1219') and '没有发现桨' in t and '刹车有嗒嗒声' in t and t.index('用户评价') < t.index('=== 结果') and not s.fc.cmds and not s.fc.writes and s.fc.cmdlog.count('uavcan status') == 2, s.fc.cmdlog
 async def brakebad(b):                                       # 一个电机没停稳，一个没有记录
     async with BK(b, brake=(1900, 19, 'time limit'), nobrake=[3]) as s:
         await begin(s); await fly(s); await s.see('第 2 轮：切到', 40); await fly(s); await s.see('刹车的手感', 40); await s.key('3'); await asyncio.sleep(.4); await s.key('Escape'); await s.see('测试结束', 20)
@@ -130,6 +131,22 @@ async def gps(b):                                            # 室内解不了�
         await s.p.evaluate('__gone()'); s.fc.o['gps'] = False; await asyncio.sleep(.4); await s.key('Enter'); await s.see('最后确认', 40); assert s.fc.writes == [0, 201] and s.fc.gpscfg == 201
     async with BK(b, badgps=True) as s:                      # 中途不做了：改回来
         await s.key('Enter'); await s.see('不让解锁', 30); await s.key('Enter'); await s.see('现在全断电', 20); await s.key('Escape'); await s.see('测试结束', 20); assert s.fc.writes == [0, 201]
+# ---- 桨检测、带桨运转 ----
+async def propstop(b):                                       # 不装桨的测试里，有一个电机像是装了桨：自己停；确认没有桨后可以关掉检测
+    async with S(b, props=[1], ec=(1, 8191), esc=(700, 7500)) as s:
+        await s.go(['1']); await s.key('Enter'); await s.see('正在转'); t = time.time(); await s.see('像是装了桨：电机 1', 6); d = time.time() - t; assert not s.fc.val; await s.p.screenshot(path='/tmp/shot_prop.png', full_page=True)
+        await s.key('n'); await s.see('看，是顺时针', 20); await s.key('Enter'); await s.see('测试结束'); return '%.1f 秒停' % d
+async def propidle(b):                                       # 解锁测试：怠速时发现桨，紧急上锁
+    async with BK(b, props=[3]) as s: await begin(s); s.fc.o['armed'] = True; await s.see('像是装了桨', 10); assert not s.fc.o['armed'] and '像是装了桨：电机 3' in await s.p.evaluate("document.getElementById('log').textContent"); assert s.fc.cmds[-1][1] == 400; await s.key('Escape'); await s.see('测试结束')
+async def proplock(b):                                       # 带桨运转锁着；去掉锁以后，单独确认、默认 1000、最高 1500、不做无桨检测
+    async with S(b) as s: await s.key('Escape'); await s.see('选一个测试'); await s.key('3'); await s.see('现在不能用'); await s.key('Enter'); await s.see('选一个测试'); assert not s.fc.cmds
+    t = open(ROOT + '/index.html', encoding='utf-8').read(); i = t.index("const PROP_LOCK='"); j = t.index("';", i); d = tempfile.mkdtemp(); open(d + '/index.html', 'w').write(t[:i] + "const PROP_LOCK='" + t[j:])
+    async with S(b, test='3', url='file://' + d + '/index.html', props=[1, 2, 3, 4], ec=(1, 8191), esc=(700, 7500)) as s:
+        assert await s.p.eval_on_selector_all('input[name=lv]', 'a=>a.map(x=>x.value+x.checked)') == ['1000true', '1500false']; await s.p.check('input[name=lv][value="1500"]'); await s.p.screenshot(path='/tmp/shot_prop3.png', full_page=True)
+        for v in ('2', '3', '4', 'all'): await s.p.uncheck('#opt input[value="%s"]' % v)
+        await s.key('Enter'); await s.see('再确认一次：带桨运转，1500'); await s.key('Enter'); await asyncio.sleep(.6); assert not s.fc.cmds; await s.key('p'); await s.see('看，是顺时针', 20); await s.key('Enter'); await s.see('测试结束')
+        async with s.p.expect_download() as d: await s.key('s')
+        assert (await d.value).suggested_filename.startswith('web_prop_20')
 async def armed0(b):
     async with S(b, armed=True) as s: await asyncio.sleep(.4); await s.key('Enter'); await s.see('解锁状态'); assert not s.fc.cmds; s.fc.o['armed'] = False; await asyncio.sleep(1.2); await s.key('Enter'); await s.see('最后确认')
 async def armed1(b):
@@ -181,7 +198,7 @@ async def update(b):                                          # 网址方式：�
         open(d + '/version.json', 'w').write('{"version":"9.9.9"}'); await p.reload(); await w('下载失败')        # 网页还是旧的：版本对不上，不换
         open(d + '/index.html', 'w').write(cur.replace("VER='" + V, "VER='9.9.9")); await p.reload(); await w('v9.9.9（最新'); await cx.set_offline(True); await p.reload(); await w('9.9.9（没有网络')
     finally: sv.shutdown(); await cx.close()
-ALL = [full, space, button, hidden, blur, crash, frozen, unplug, rpm, rpmbad, brake, brakebad, brakespace, brakeauto, brakeusb, brakestuck, brakestall, brakepre, gps, armed0, armed1, nopower, nostart, wrong, deny, mute, cancel, hold, noport, upload, update]
+ALL = [full, space, button, hidden, blur, crash, frozen, unplug, rpm, rpmbad, brake, brakebad, brakespace, brakeauto, brakeusb, brakestuck, brakestall, brakepre, gps, propstop, propidle, proplock, armed0, armed1, nopower, nostart, wrong, deny, mute, cancel, hold, noport, upload, update]
 async def main():
     bad = 0; sem = asyncio.Semaphore(8); pick = [f for f in ALL if len(sys.argv) < 2 or f.__name__ in sys.argv[1:]]
     async with async_playwright() as pw:

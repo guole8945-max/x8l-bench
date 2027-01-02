@@ -26,7 +26,8 @@ kbd{font:600 13px ui-monospace,monospace;border:1px solid currentColor;border-ra
 .nose{grid-column:1/3;text-align:center;color:var(--mut);font-size:14px}.ok{color:var(--ok)}.er{color:var(--bad)}.wa{color:var(--warn)}
 .opt{display:flex;flex-wrap:wrap;gap:8px 20px;margin-top:10px}label{cursor:pointer;padding:4px 0}input[type=text],input[type=password]{font:inherit;width:100%;padding:8px;border:1px solid var(--mut);border-radius:6px;background:var(--bg);color:var(--ink)}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;max-height:260px;overflow:auto;margin:6px 0}code{font-family:ui-monospace,monospace;overflow-wrap:anywhere}a{color:var(--act)}summary{cursor:pointer}
-.bar{position:relative;height:30px;border:2px solid var(--mut);border-radius:6px;overflow:hidden;background:var(--bg);margin-top:8px}.bar i{position:absolute;top:0;bottom:0;background:#2e9e5b}.bar b{position:absolute;left:0;top:9px;height:8px;background:var(--ink)}
+.bar{position:relative;height:30px;border:2px solid var(--mut);border-radius:6px;overflow:hidden;background:var(--bg);margin-top:8px}.bar i{position:absolute;top:0;bottom:0;background:#2e9e5b}.bar b{position:absolute;left:0;top:9px;height:8px;background:#66717d}
+textarea{font:inherit;width:100%;min-height:76px;padding:8px;border:1px solid var(--mut);border-radius:6px;background:var(--bg);color:var(--ink);margin-top:4px}
 </style></head><body>
 <header><b>台架测试</b><span id="ver"></span><span id="link">飞控：未连接</span></header>
 <main>
@@ -45,7 +46,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;max-height:260px;
 </main><button id="stop" hidden><kbd>空格</kbd>立即停止电机</button>
 <script>
 'use strict';
-const VER='0.3.0';
+const VER='0.4.0';
 /* ---------- 常量：改动前请看 README 的“安全设计” ---------- */
 const HOLD_S=0.7,          // 每条指令在飞控里的有效时间。网页没了，飞控到时间自己停电机（飞控自带上限 3 秒）
       SEND_MS=200,         // 重发间隔
@@ -82,10 +83,11 @@ function ask(title,html,opts,{cls='',sound='ask'}={}){
 }
 addEventListener('keydown',e=>{
   if(watch||brakeMode&&fc.armed&&e.code==='Space'){if(e.code==='Space')panic('你按了空格');e.preventDefault();e.stopPropagation();return}   // 监看时只有空格有效
-  const typing=/^INPUT$/.test(e.target.tagName)&&/text|password/.test(e.target.type);
+  const typing=e.target.tagName==='TEXTAREA'||/^INPUT$/.test(e.target.tagName)&&/text|password/.test(e.target.type);
   if(spin){                                        // 电机在转：只有空格有效
     if(e.code==='Space')abort('你按了空格');
     e.preventDefault();e.stopPropagation();return}
+  if(e.target.tagName==='TEXTAREA'&&!e.isComposing){if(e.code==='Escape'){e.preventDefault();e.target.blur();return}if(e.ctrlKey&&/Enter$/.test(e.code)&&pending){e.preventDefault();audio();pending.done('Enter');return}}
   if(typing)return;
   const k=e.code==='NumpadEnter'?'Enter':e.code==='NumpadDecimal'&&e.key==='Delete'?'Delete':e.code.replace('Numpad','Digit');
   if(e.code==='Space'&&pending){e.preventDefault();return}     // 停止键连按不会误触按钮
@@ -172,6 +174,19 @@ function throttle(m,rpm){
 }
 async function readPar(n){for(let i=0;i<4&&!(n in fc.par);i++){tx(mParam(n),true);await until(()=>n in fc.par,400)}return n in fc.par}   // 只读飞控自己的
 /* ---------- 转动 ---------- */
+/* ---------- 有没有装桨：看稳定转动时的电流（未验证：还没有真实的带桨数据） ----------
+   不装桨的电流来自 2027-01 的真机日志，约 1.9e-5 × 转速（A）。带桨按 P=k×转速³ 估算，k 取可能范围里最小的 4e-7，
+   门限放在两者正中间。1500 转：不装桨约 0.03A，门限 0.066A，最轻的桨约 0.10A。低于 1100 转差别太小，不判断。 */
+const PROP_LOCK='12 月 31 日飞控崩溃的原因还没有查清。查清之前只做不装桨的测试。';   // 空字符串 = 开放“带桨运转”
+const PROP_RPMS=[1000,1500],PROP_MIN=1100,PROP_MAX=2100,PROP_N=10;
+const propThr=rpm=>1.9e-5*rpm+.5*4e-7*(rpm/9.549)**3/.9/23.4;
+let prop=false,propOff=false;                       // prop：带桨运转模式；propOff：你确认没有桨，关掉检测
+function propSeen(h,rpm,amp){                       // h：四个电机各自最近 PROP_N 次采样。转速稳定、平均电流超过门限，就算“像是装了桨”
+  const o=[];for(let k=0;k<4;k++){const q=h[k]=h[k]||[];q.push([Math.abs(rpm[k]),amp[k]]);if(q.length>PROP_N)q.shift();if(q.length<PROP_N)continue;
+    const w=q.map(x=>x[0]),a=q.reduce((x,y)=>x+y[1],0)/PROP_N,m=w.reduce((x,y)=>x+y,0)/PROP_N,lo=Math.min(...w),hi=Math.max(...w);
+    if(lo>PROP_MIN&&hi<PROP_MAX&&hi-lo<m*.06&&a>propThr(m))o.push({m:k+1,a,t:propThr(m)})}
+  return o}
+const propTxt=o=>'像是装了桨：'+o.map(x=>'电机 '+x.m+' 电流 '+x.a.toFixed(3)+'A（门限 '+x.t.toFixed(3)+'A）').join('，');
 let spin=null,watch=null,brakeMode=false;    // brakeMode：只要飞控还解锁着，空格就能紧急上锁
 function send(){                                   // 每次只在上一批已经写出去时才发，绝不积压
   if(!spin)return;const t=now();
@@ -186,13 +201,14 @@ function sample(){
   const t=now();RAW.push([((t-T0)/1000).toFixed(2),spin?spin.ms.join('+'):'-',...fc.rpm,...fc.amp.map(x=>x.toFixed(3)),...fc.volt.map(x=>x.toFixed(1)),fc.armed?1:0,fc.thr.toFixed(0)].join(','));
   if(!spin)return;spin.smp.push([t-spin.t0,...fc.rpm]);
   for(let k=0;k<4;k++){if(fc.amp[k]>MAX_A)spin.hiA++;if(Math.abs(fc.rpm[k])>MAX_RPM)spin.hiR++}
+  if(!prop&&!propOff&&!spin.px){const o=propSeen(spin.ph,fc.rpm,fc.amp);if(o.length){spin.px=1;spin.s0.prop=true;return abort(propTxt(o))}}
   if(spin.hiA>2)abort('电流超过 '+MAX_A+'A');else if(spin.hiR>2)abort('转速超过 '+MAX_RPM+' 转');
 }
 function run(ms,rpm,secs){
   const v={};for(const m of ms)v[m]=throttle(m,rpm);
   log('开始：电机 '+ms.join('、')+'，目标 '+rpm+' RPM（油门 '+ms.map(m=>(v[m]*100).toFixed(1)+'%').join(' / ')+'），'+secs+' 秒');
   return new Promise(res=>{
-    spin={ms,v,t0:now(),sent:0,gap:0,smp:[],hiA:0,hiR:0,end:r=>res({...r,s})};const s=spin;$('stop').hidden=false;$('stop').focus();
+    spin={ms,v,t0:now(),sent:0,gap:0,smp:[],ph:[],hiA:0,hiR:0,end:r=>res({...r,s})};const s=spin;s.s0=s;$('stop').hidden=false;$('stop').focus();
     send();s.iv=setInterval(()=>{
       const t=now(),e=t-s.t0;send();if(spin!==s)return;
       if(t-fc.tS>1200)return abort('超过 1.2 秒没有收到转速');
@@ -223,14 +239,15 @@ const STOPTXT=$('stop').innerHTML,hit=()=>{abort('你按了停止按钮');if(wat
 /* ---------- 画面 ---------- */
 const sel=new Set([1,2,3,4,'all']);let target=1500,res={},idle=true,shown,SC={max:SCALE,big:500,sm:100};   // shown：不填=目标转速，null=没有目标
 const ang=r=>-135+270*Math.max(0,Math.min(SC.max,r))/SC.max;
-function dial(m){                                  // 航空仪表样式：黑底白字，白指针=实际，紫色游标=目标
-  let t='';for(let r=0;r<=SC.max;r+=SC.sm){const big=r%SC.big===0,a=ang(r);t+='<line x1="100" y1="12" x2="100" y2="'+(big?27:20)+'" stroke="#fff" stroke-width="'+(big?3:1.3)+'" transform="rotate('+a+' 100 100)"/>';
+const DIR=m=>M[m-1].dir==='逆时针'?-1:1;          // 逆时针的电机，刻度和指针都反过来走
+function dial(m){                                  // 航空仪表样式：深底白字，白指针=实际，紫色游标=目标
+  let t='';for(let r=0;r<=SC.max;r+=SC.sm){const big=r%SC.big===0,a=ang(r)*DIR(m);t+='<line x1="100" y1="12" x2="100" y2="'+(big?27:20)+'" stroke="#fff" stroke-width="'+(big?3:1.3)+'" transform="rotate('+a+' 100 100)"/>';
     if(big){const q=(a-90)*Math.PI/180;t+='<text x="'+(100+60*Math.cos(q)).toFixed(1)+'" y="'+(100+60*Math.sin(q)+6).toFixed(1)+'" fill="#fff" font-size="17" font-weight="600" text-anchor="middle">'+r/100+'</text>'}}
-  return '<svg viewBox="0 0 200 200" role="img" aria-label="电机 '+m+' 转速表"><circle cx="100" cy="100" r="98" fill="#4a5058"/><circle cx="100" cy="100" r="93" fill="#0b0d0f"/>'+t+
-    '<text x="100" y="140" fill="#c9d0d6" font-size="12" text-anchor="middle">RPM</text><text x="100" y="155" fill="#c9d0d6" font-size="12" text-anchor="middle">×100</text>'+
-    '<path id="bug'+m+'" d="M91 5 L109 5 L109 11 L100 23 L91 11 Z" fill="#ff5cf0" stroke="#0b0d0f" stroke-width="1"/>'+
-    '<g class="nd" id="nd'+m+'" style="transform-origin:100px 100px"><path d="M97 112 L97 45 L100 30 L103 45 L103 112 Z" fill="#fff"/></g><circle cx="100" cy="100" r="9" fill="#3a4047" stroke="#8a939c"/></svg>'}
-function buildAir(max,big,sm){SC={max,big,sm};$('air').innerHTML='<div class="nose">↑ 机头（从上往下看）　白指针：实际　紫色游标：目标</div>'+[4,1,3,2].map(m=>{const c=M[m-1];
+  return '<svg viewBox="0 0 200 200" role="img" aria-label="电机 '+m+' 转速表"><circle cx="100" cy="100" r="98" fill="#8a949e"/><circle cx="100" cy="100" r="93" fill="#424c57"/>'+t+
+    '<text x="100" y="140" fill="#dfe4e8" font-size="12" text-anchor="middle">RPM</text><text x="100" y="155" fill="#dfe4e8" font-size="12" text-anchor="middle">×100</text>'+
+    '<path id="bug'+m+'" d="M91 5 L109 5 L109 11 L100 23 L91 11 Z" fill="#ff5cf0" stroke="#424c57" stroke-width="1"/>'+
+    '<g class="nd" id="nd'+m+'" style="transform-origin:100px 100px"><path d="M97 112 L97 45 L100 30 L103 45 L103 112 Z" fill="#fff"/></g><circle cx="100" cy="100" r="9" fill="#6b7681" stroke="#aab3bb"/></svg>'}
+function buildAir(max,big,sm){SC={max,big,sm};$('air').innerHTML='<div class="nose">↑ 机头（从上往下看）　白指针：实际　紫色游标：目标　指针走的方向就是电机转向</div>'+[4,1,3,2].map(m=>{const c=M[m-1];
   return '<div class="m" id="m'+m+'"><div class="h">电机 '+m+' '+c.pos+' <small>'+c.dir+'</small></div>'+dial(m)+'<div><div class="rd"><div><small>目标 RPM</small><b class="tg" id="tg'+m+'"></b></div><div><small>实际 RPM</small><b id="ac'+m+'"></b></div></div><div class="el"><small id="el'+m+'"></small></div><div class="s el" id="st'+m+'"></div></div></div>'}).join('')}
 buildAir(SCALE,500,100);
 function draw(){
@@ -239,7 +256,7 @@ function draw(){
   const g=shown===undefined?target:shown;if(brakeMode)$('stop').hidden=!(watch||fc.armed&&port);
   for(const m of[1,2,3,4]){const i=m-1,r=res[m],rpm=Math.abs(fc.rpm[i]);
     $('m'+m).className='m'+(spin&&spin.ms.includes(m)?' on':'')+(sel.has(m)||sel.has('all')?'':' off');
-    $('bug'+m).setAttribute('transform','rotate('+ang(g||0)+' 100 100)');$('bug'+m).style.display=g===null?'none':'';$('nd'+m).style.transform='rotate('+ang(live?rpm:0)+'deg)';
+    $('bug'+m).setAttribute('transform','rotate('+ang(g||0)*DIR(m)+' 100 100)');$('bug'+m).style.display=g===null?'none':'';$('nd'+m).style.transform='rotate('+ang(live?rpm:0)*DIR(m)+'deg)';
     $('tg'+m).textContent=g===null?'—':g;$('ac'+m).textContent=live?rpm:'—';
     $('el'+m).textContent=live?fc.volt[i].toFixed(1)+' V　'+fc.amp[i].toFixed(2)+' A　温度 '+(fc.temp[i]?fc.temp[i].toFixed(0)+' ℃':'无数据'):'没有数据';   // 电调没有温度传感器时，飞控转发的是 0
     $('st'+m).className='s el '+(r?r.ok?'ok':'er':'');$('st'+m).textContent=r?r.t:''}
@@ -301,8 +318,8 @@ async function step(ms){                           // 一次转动，返回 fals
     draw();
     const info=LI(ms.map(m=>esc(txt(m,j.o[m]))).concat(j.oth.length?['<b class="er">不该转的电机也转了：'+j.oth.join('、')+'</b>']:[]));
     if(r.why){
-      const k=await ask('已停止：'+r.why,info+'<p>'+(port?'停止指令已经发给飞控。':'停止指令发不出去，飞控会在 '+HOLD_S+' 秒内自己停电机。')+'请看一眼电机：它会惯性转几秒，这时转速可能已经显示 0。</p><p>如果一直不停：<b>只断动力电（USB 不拔）</b>，不要用手碰。</p>'+(port?'':'<p>USB 断开：把 USB 插回，等 15 秒，再按回车。</p>'),[['Enter','处理好了，重做这一步'],['Escape','结束测试']],{cls:'bad',sound:'bad'});
-      if(k==='Escape')return false;continue}
+      const k=await ask('已停止：'+r.why,(r.s.prop?'<p><b class="er">请先看清楚四个电机上有没有桨。</b>有桨：停稳后只断动力电（USB 不拔），拆桨，接回动力电等 15 秒，再按回车。</p><p>没有桨：可能是轴承有阻力，或有东西碰到电机。这个检测还没用真桨验证过，也可能误报。</p>':'')+info+'<p>'+(port?'停止指令已经发给飞控。':'停止指令发不出去，飞控会在 '+HOLD_S+' 秒内自己停电机。')+'请看一眼电机：它会惯性转几秒，这时转速可能已经显示 0。</p><p>如果一直不停：<b>只断动力电（USB 不拔）</b>，不要用手碰。</p>'+(port?'':'<p>USB 断开：把 USB 插回，等 15 秒，再按回车。</p>'),[['Enter','处理好了，重做这一步'],...(r.s.prop?[['KeyN','确认没有桨，关掉检测再做']]:[]),['Escape','结束测试']],{cls:'bad',sound:'bad'});
+      if(k==='Escape')return false;if(k==='KeyN'){propOff=true;log('你确认没有装桨，关掉桨检测')}continue}
     const k=await ask(all?'四个都转得正常吗？':'从上往下看，是'+M[ms[0]-1].dir+'吗？声音正常吗？',info,[['Enter','正常'],['Escape','不正常'],['KeyR','没看清，再转一次']]);
     if(k==='KeyR')continue;
     if(k==='Enter'){R.at(-1).user='正常';if(!good){/* 数据有异常时仍保留异常 */}return true}
@@ -315,14 +332,14 @@ async function step(ms){                           // 一次转动，返回 fals
 function cancelled(ms){return new Promise(r=>{const f=e=>{if(e.code==='Space'){e.preventDefault();end(true)}},h=()=>{end(true)},end=v=>{clearTimeout(t);removeEventListener('keydown',f,true);$('stop').hidden=true;$('stop').removeEventListener('pointerdown',h);r(v)},t=setTimeout(end,ms,false);addEventListener('keydown',f,true);$('stop').hidden=false;$('stop').addEventListener('pointerdown',h)})}
 let R=[];
 function report(){
-  const f='web_motor_'+d0.getFullYear()+two(d0.getMonth()+1)+two(d0.getDate())+'_'+hms().replace(/:/g,'')+'.txt';
-  const s=['台架网页 电机运转测试 v'+VER,'时间 '+d0.toLocaleString('zh-CN')+'，飞控固件 '+(fc.ver||'未知')+'，目标 '+target+' RPM','','=== 结果',...(R.length?R.map(x=>x.name+'：你的判断 '+(x.user||'没有')+'；最大发送间隔 '+x.r.gap+' 毫秒'+(x.r.oth.length?'；不该转也转了 '+x.r.oth.join('、'):'')+'\n'+Object.entries(x.r.o).map(([m,o])=>'  '+txt(+m,o)).join('\n')):['没有转过电机']),'','=== 过程',...LOG,'','=== 采样（秒,在测电机,转速1-4,电流1-4,电压1-4,解锁,油门杆%）',...RAW,''].join('\n');
+  const f=(prop?'web_prop_':'web_motor_')+d0.getFullYear()+two(d0.getMonth()+1)+two(d0.getDate())+'_'+hms().replace(/:/g,'')+'.txt';
+  const s=['台架网页 '+(prop?'带桨运转':'电机运转测试')+' v'+VER,'时间 '+d0.toLocaleString('zh-CN')+'，飞控固件 '+(fc.ver||'未知')+'，目标 '+target+' RPM','','=== 结果',...(R.length?R.map(x=>x.name+'：你的判断 '+(x.user||'没有')+'；最大发送间隔 '+x.r.gap+' 毫秒'+(x.r.oth.length?'；不该转也转了 '+x.r.oth.join('、'):'')+'\n'+Object.entries(x.r.o).map(([m,o])=>'  '+txt(+m,o)).join('\n')):['没有转过电机']),'桨检测（未验证）：'+(prop?'带桨模式，不检测':propOff?'你关掉了':target<1200?'1000 转时电流差别太小，没有检测':LOG.some(x=>x.includes('像是装了桨'))?'像是装了桨':'没有发现桨'),'','=== 过程',...LOG,'','=== 采样（秒,在测电机,转速1-4,电流1-4,电压1-4,解锁,油门杆%）',...RAW,''].join('\n');
   return[f,s];
 }
 function save(f,s){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([s],{type:'text/plain'}));a.download=f;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),9e3)}
 const ls={get(k){try{return localStorage.getItem(k)||''}catch{return''}},set(k,v){try{v?localStorage.setItem(k,v):localStorage.removeItem(k);return true}catch{return false}}};
 const direct=()=>ls.get('repo')&&ls.get('tok');
-async function upload(f,s,dir=f.slice(10,14)+'-'+f.slice(14,16)){      // 返回 '' 表示成功。网络断断续续，自动试 3 次
+async function upload(f,s,dir=f.replace(/^.*?_(\d{4})(\d\d)\d\d_.*$/,'$1-$2')){      // 返回 '' 表示成功。网络断断续续，自动试 3 次
   const r=ls.get('repo'),t=ls.get('tok');let b='',cut=false;for(const x of new TextEncoder().encode(s))b+=String.fromCharCode(x);
   for(let i=0;i<3;i++){
     try{const x=await fetch('https://api.github.com/repos/'+r+'/contents/logs/'+dir+'/'+f,{method:'PUT',headers:{Authorization:'Bearer '+t,Accept:'application/vnd.github+json'},body:JSON.stringify({message:'log: '+f,content:btoa(b)}),signal:AbortSignal.timeout(45000)});
@@ -333,16 +350,19 @@ async function upload(f,s,dir=f.slice(10,14)+'-'+f.slice(14,16)){      // 返回
     if(i<2)await sleep(2000)}
   return cut?'网络不通':'GitHub 暂时没有接受';
 }
+let NOTE='';const noteBox=()=>'<p><label>对这次测试的评价（可以不填，随日志一起上传）<textarea id="note" maxlength="2000" placeholder="例如：刹车有嗒嗒声，仪表很清楚">'+esc(NOTE)+'</textarea></label></p><p>在框里按回车是换行。写完点“上传”，或按 Ctrl+回车。</p>';
+$('now').addEventListener('input',e=>{if(e.target.id==='note'){NOTE=e.target.value;clearInterval(beepT)}});
 async function finish(kind='motor',sum='',lines=[]){
   await closePort();let f,s;
   if(kind==='motor'){[f,s]=report();
   sum=R.length?LI(R.map(x=>esc(x.name)+'：'+(x.user?x.user==='正常'&&(x.r.oth.length||Object.values(x.r.o).some(o=>o.dip||o.off))?'你说正常，<b class="wa">但数据有异常</b>':x.user==='正常'?'<span class="ok">正常</span>':'<b class="er">'+esc(x.user)+'</b>':'<span class="wa">没有做完</span>'))):'<p>没有转过电机。</p>'}
   else{const d=new Date();f='web_brake_'+d.getFullYear()+two(d.getMonth()+1)+two(d.getDate())+'_'+hms().replace(/:/g,'')+'.txt';
   s=['台架网页 解锁怠速和刹车测试 v'+VER,'时间 '+d.toLocaleString('zh-CN')+'，飞控固件 '+(fc.ver||'未知'),'','=== 结果',...lines,'','=== 过程',...LOG,'','=== 飞控控制台',...EXTRA,'','=== 采样（秒,-,转速1-4,电流1-4,电压1-4,解锁,油门杆%）',...RAW,''].join('\n')}
-  let t='测试结束。上传日志吗？',h=sum,cls='',sound='ok',end='';
+  const s0=s;let t='测试结束。上传日志吗？',h=sum,cls='',sound='ok',end='';
   for(;;){
     if(!direct())$('cfg').open=true;
-    const k=await ask(t,h+'<p>只上传这一份：<code>'+f+'</code></p>'+(direct()?'<p>传到私有仓库 <code>'+esc(ls.get('repo'))+'</code>。</p>':'<p><b class="wa">还没有设置令牌。</b>请先按页面下方“日志上传设置”做一次，再按回车。</p>'),[['Enter','上传'],['Delete','不上传'],['KeyS','存成文件']],{cls,sound});
+    const k=await ask(t,h+noteBox()+'<p>只上传这一份：<code>'+f+'</code></p>'+(direct()?'<p>传到私有仓库 <code>'+esc(ls.get('repo'))+'</code>。</p>':'<p><b class="wa">还没有设置令牌。</b>请先按页面下方“日志上传设置”做一次，再按回车。</p>'),[['Enter','上传'],['Delete','不上传'],['KeyS','存成文件']],{cls,sound});
+    s=s0.replace('\n=== 结果',()=>'\n=== 用户评价\n'+(NOTE.trim()||'没有填')+'\n\n=== 结果');
     if(k==='Delete'){end='没有上传';h='<p>日志没有保存。</p>';break}
     if(k==='KeyS'){save(f,s);end='已存成文件';h='<p>在“下载”文件夹：<code>'+f+'</code></p><p>可以把这个文件直接发到对话里。</p>';break}
     if(!direct()){t='还没有设置令牌';h='';cls='bad';sound=null;continue}
@@ -350,7 +370,7 @@ async function finish(kind='motor',sum='',lines=[]){
     if(!e){end='已上传';h='<p>在对话里说一声“看日志”就行。</p>';break}
     log('上传失败：'+e);t='没有上传成功：'+e;h='<p>日志还在，没有丢。'+(e==='网络不通'?'网络恢复后再按回车。':'请在页面下方检查令牌，再按回车。')+'</p>';cls='bad';sound='bad';if(e!=='网络不通')$('cfg').open=true;
   }
-  log(end);await ask(end,h+'<p>飞控已断开，可以打开 Chart。</p><p>现在<b>仍然不要装桨</b>。</p>',[['Enter','回到开头']],{sound:null});
+  log(end);await ask(end,h+'<p>飞控已断开，可以打开 Chart。</p>'+(prop?'<p>靠近飞机之前，<b>先断动力电</b>。</p>':'<p>现在<b>仍然不要装桨</b>。</p>'),[['Enter','回到开头']],{sound:null});
 }
 /* ========== 解锁怠速、油门、上锁刹车（电调 4.6.5 起） ==========
    解锁、油门和上锁都由你用遥控器做；网页只提示、监看、记录。网页永远不发解锁指令。
@@ -413,7 +433,7 @@ async function readyB(){
     else if(!fc.volt.every(v=>v>18)){t='动力电电压太低';h='<p>现在是 '+fc.volt.map(v=>v.toFixed(1)).join(' / ')+'V，需要 18V 以上。</p>'}
     else if(now()-fc.rc>1500){t='没有收到遥控器';h='<p>请打开遥控器，等它连上飞控。</p>'}
     else{
-      for(const n of['UAVCAN_PUB_ARM','COM_DISARM_PRFLT'])if(!(n in fc.par))await readPar(n);
+      for(const n of['UAVCAN_PUB_ARM','COM_DISARM_PRFLT','MPC_MANTHR_MIN'])if(!(n in fc.par))await readPar(n);
       const p=fc.par,bad=p.UAVCAN_PUB_ARM!==1||[1,2,3,4].some(m=>p['UAVCAN_EC_MAX'+m]!==8191||p['UAVCAN_EC_MIN'+m]!==1);
       if(bad){t='飞控参数不对，不能测刹车';h='<p>需要 <code>UAVCAN_PUB_ARM</code>=1，<code>UAVCAN_EC_MIN1～4</code>=1，<code>MAX1～4</code>=8191。请先用 <code>x8l-update</code> 完成 4.6.5 升级。</p>'}
       else if(!await escRange(['MOT_RPM_MIN','MOT_RPM_MAX','DISARM_BRAKE','BRAKE_TIME_MS'])){t='没有读到电调的刹车参数';h='<p>请确认四个电调都已升级到 4.6.5，再按回车。</p>'}
@@ -428,8 +448,12 @@ let panicT=-1e9;
 function panic(why){if(watch)watch.panic=why;if(now()-panicT>300)log('紧急上锁：'+why);panicT=now();for(const t of[0,100,250,500])setTimeout(()=>tx(mDisarm(),true),t)}
 const MODES={1:'手动',2:'高度',3:'位置',4:'自动',5:'特技',6:'外部',7:'增稳'};
 const bar=(lo,hi)=>'<div class="bar"><i style="left:'+lo+'%;width:'+(hi-lo)+'%"></i><b style="width:'+Math.max(0,Math.min(100,fc.thr)).toFixed(0)+'%"></b></div><p>油门杆 '+fc.thr.toFixed(0)+'%　'+(MODES[fc.mode]||'未知')+'模式　'+(fc.armed?'<b class="er">已解锁</b>':'已上锁')+'</p>';
+/* 增稳模式下油门收到底，飞控仍给 MPC_MANTHR_MIN（默认 8%）的油门，所以怠速比 MOT_RPM_MIN 高。
+   飞控还会为了姿态把四个电机调得不一样，所以看平均值（±10%），单个只要求 ±25% */
+const idleRpm=m=>{const p=fc.par,a=p[m+':MOT_RPM_MIN'],t=p.MPC_MANTHR_MIN;return Math.round(a+(Number.isFinite(t)?t:.08)*(p[m+':MOT_RPM_MAX']-a))};
+const avg=a=>a.reduce((x,y)=>x+y,0)/a.length;
 async function round(no){                            // 返回结果；lost=USB 断了
-  const w=watch={},r={no,idle:{},top:[0,0,0,0],stall:[],note:'',t:{}},mn=m=>fc.par[m+':MOT_RPM_MIN'],all=f=>[1,2,3,4].every(f);
+  const w=watch={},r={no,idle:{},top:[0,0,0,0],stall:[],note:'',t:{}},mn=idleRpm,all=f=>[1,2,3,4].every(f);
   const phase=async(title,html,lo,hi,f,ms=1e9,snd0='ask')=>{   // f 返回真值就结束这一步
     show('第 '+no+' 轮：'+title,'<div id="ph"></div>'+html,'run');if(snd0)callUser(snd0);const t=now();let v;
     while(!(v=f(now()-t))){if(!port)return'lost';if(w.panic)return'panic';if(now()-fc.hb>3500)return'nohb';if(now()-t>ms)return'slow';$('ph').innerHTML=bar(lo,hi);await sleep(60)}
@@ -449,10 +473,11 @@ async function round(no){                            // 返回结果；lost=USB 
     x=await phase('先不动油门，看怠速','<p>四个电机应该都在转。</p>',0,5,t=>auto()||all(m=>Math.abs(fc.rpm[m-1])>500)&&t>1000,4000,null);
     if(x==='slow'){r.stall=[1,2,3,4].filter(m=>Math.abs(fc.rpm[m-1])<=500);log('⚠️ 解锁 4 秒后没有转：电机 '+r.stall.join('、'));await phase('有电机没转，请上锁','<p>没有转：电机 '+r.stall.join('、')+'。</p>',0,5,()=>!fc.armed,1e9,'bad');return end('解锁后没有转起来：电机 '+r.stall.join('、'))}
     if(x!=='ok')return end(x==='auto'?'怠速还没看完就上锁了':x);
-    const b=[[],[],[],[]];let n=0;q.fill(0);
-    x=await phase('先不动油门，看怠速','<p>四个电机都转起来了，再等两秒。</p>',0,5,t=>{stall();if(fc.tS!==n){n=fc.tS;if(fc.thr<5)for(let k=0;k<4;k++)b[k].push(Math.abs(fc.rpm[k]))}return auto()||t>IDLE_MS},1e9,null);
-    for(let k=0;k<4;k++)r.idle[k+1]={rpm:med(b[k]),min:Math.min(...b[k],9e4),max:Math.max(...b[k],0),ok:Math.abs(med(b[k])-mn(k+1))<=mn(k+1)*.1};
-    log('怠速：'+[1,2,3,4].map(m=>m+'='+r.idle[m].rpm+'（'+r.idle[m].min+'～'+r.idle[m].max+'）').join('，'));
+    const b=[[],[],[],[]],ph=[];let n=0;q.fill(0);
+    x=await phase('先不动油门，看怠速','<p>四个电机都转起来了，再等两秒。</p>',0,5,t=>{stall();if(fc.tS!==n){n=fc.tS;if(fc.thr<5)for(let k=0;k<4;k++)b[k].push(Math.abs(fc.rpm[k]));const o=propOff||fc.thr>=5?[]:propSeen(ph,fc.rpm,fc.amp);if(o.length&&fc.armed){panic(propTxt(o));return'prop'}}return auto()||t>IDLE_MS},1e9,null);
+    for(let k=0;k<4;k++)r.idle[k+1]={rpm:med(b[k]),min:Math.min(...b[k],9e4),max:Math.max(...b[k],0),ok:Math.abs(med(b[k])-mn(k+1))<=mn(k+1)*.25};
+    r.avg=Math.round(avg([1,2,3,4].map(m=>r.idle[m].rpm)));r.exp=Math.round(avg([1,2,3,4].map(mn)));r.avgOk=Math.abs(r.avg-r.exp)<=r.exp*.1;
+    log('怠速平均 '+r.avg+'，预期 '+r.exp+'。各电机：'+[1,2,3,4].map(m=>m+'='+r.idle[m].rpm+'（'+r.idle[m].min+'～'+r.idle[m].max+'）').join('，'));
     if(x!=='ok')return end(x==='auto'?'怠速还没看完就上锁了':x);
     // 3 油门
     shown=null;let t0=0,hi=0;
@@ -461,7 +486,7 @@ async function round(no){                            // 返回结果；lost=USB 
     if(x!=='ok')return end(x==='auto'?'还没推油门就自动上锁了（约 '+(fc.par.COM_DISARM_PRFLT||10)+' 秒不推油门就会这样，正常）':x);
     // 4 收油门、上锁
     x=await phase('油门收到底','<p>收到底以后再上锁。</p>',0,5,()=>{stall();return!fc.armed||fc.thr<4});if(x!=='ok')return end(x);
-    if(fc.armed){let last=[0,0,0,0];x=await phase('上锁，看电机怎么停','<p>应该在半秒左右平顺停下。看一下四个是不是一样。</p>',0,5,()=>{stall();if(fc.armed&&fc.rpm.every(v=>Math.abs(v)>0))last=fc.rpm.map(Math.abs);return!fc.armed},60000);log('上锁前最后转速：'+last.join(' / '));if(x!=='ok')return end(x==='slow'?'等了 1 分钟没有上锁':x)}
+    if(fc.armed){let last=[0,0,0,0];x=await phase('上锁，看电机怎么停','<p>应该在半秒左右平顺停下。看一下四个是不是一样。</p><p>你不上锁，飞控判断“已降落”后约 2 秒也会自己上锁，一样算数。</p>',0,5,()=>{stall();if(fc.armed&&fc.rpm.every(v=>Math.abs(v)>0))last=fc.rpm.map(Math.abs);return!fc.armed},60000);log('上锁前最后转速：'+last.join(' / '));if(x!=='ok')return end(x==='slow'?'等了 1 分钟没有上锁':x)}
     log('第 '+no+' 轮：已上锁');watch=null;clearInterval(beepT);draw();
     // 5 读电调的刹车记录
     show('第 '+no+' 轮：正在读刹车记录…','<p>约 5 秒，先不要解锁。</p>');snd.tick();let L=null;
@@ -471,9 +496,9 @@ async function round(no){                            // 返回结果；lost=USB 
     return end('');
   }finally{watch=null;clearInterval(beepT);draw()}
 }
-const WHY={lost:'USB 断开了',panic:'紧急上锁',nohb:'飞控没有应答'};
+const WHY={lost:'USB 断开了',panic:'紧急上锁',prop:'像是装了桨，网页已紧急上锁',nohb:'飞控没有应答'};
 function roundHtml(r){
-  const li=[];if(r.idle[1])li.push('怠速：'+[1,2,3,4].map(m=>'电机 '+m+' <b class="'+(r.idle[m].ok?'ok':'er')+'">'+r.idle[m].rpm+'</b>').join('，')+' 转');
+  const li=[];if(r.idle[1])li.push('怠速：'+[1,2,3,4].map(m=>'电机 '+m+' <b class="'+(r.idle[m].ok?'ok':'er')+'">'+r.idle[m].rpm+'</b>').join('，')+' 转；平均 <b class="'+(r.avgOk?'ok':'er')+'">'+r.avg+'</b>，预期约 '+r.exp);
   if(r.stall.length)li.push('<b class="er">解锁后停转：电机 '+r.stall.join('、')+'</b>');
   if(r.brake)for(const m of[1,2,3,4]){const b=r.brake[m].at(-1);li.push('电机 '+m+'（'+M[m-1].pos+'）刹车：'+(b?'<b class="'+(brakeOk(b)?'ok':'er')+'">'+(b.ms/1000).toFixed(2)+' 秒'+(ENDS[b.end]||esc(b.end))+'</b>，最大 '+b.a+'A':'<b class="wa">没有收到记录</b>'))}
   return LI(li)}
@@ -489,12 +514,12 @@ async function brakeTest(){
   while(go&&B.rounds.filter(r=>!r.why).length<ROUNDS){
     const r=await round(B.rounds.filter(x=>!x.why).length+1);B.rounds.push(r);
     if(!r.why){if(B.rounds.filter(x=>!x.why).length<ROUNDS){show('第 '+r.no+' 轮完成',roundHtml(r)+'<p>5 秒后开始下一轮。</p>');snd.ok();await sleep(5000)}continue}
-    if(r.why==='panic')await until(()=>!fc.armed,2500);
+    if(r.why==='panic'||r.why==='prop')await until(()=>!fc.armed,2500);
     if(r.why==='gps'){let g;do{g=await gpsStage()}while(g&&!port||g===null&&await readyB());if(!g||!await readyB())break;const d=await nsh('dmesg');if(d===null)break;BASE=d;continue}
     const y=WHY[r.why]||r.why;log('第 '+r.no+' 轮没有做完：'+y);
     if(/就.*上锁了/.test(y)&&port&&!fc.armed&&++again<4){show(y,'<p>没关系，6 秒后重做这一轮，先不要解锁。</p>','bad');snd.bad();await sleep(4000);const d=await nsh('dmesg');if(d!==null){BASE=d;continue}}
-    const k=await ask(r.why==='lost'&&fc.armed?'USB 断开了，电机不会自己停！':'这一轮没有做完：'+y,(r.why==='lost'||r.why==='nohb'?'<p><b class="er">马上用遥控器收油门、上锁。</b>网页现在管不到飞控。</p><p>电机停稳后再插回 USB，等 15 秒。</p>':fc.armed?'<p><b class="er">飞控还没有上锁。</b>请用遥控器收油门、上锁。</p>':'<p>飞控已上锁。</p>')+'<p>怎么都停不下来：只断动力电（USB 不拔），确认遥控器已上锁再接回。</p>'+roundHtml(r),[['Enter','电机停了，重做这一轮'],['Escape','结束测试']],{cls:'bad',sound:'bad'});
-    if(k==='Escape')break;if(!await readyB())break;const d=await nsh('dmesg');if(d!==null)BASE=d}
+    const k=await ask(r.why==='lost'&&fc.armed?'USB 断开了，电机不会自己停！':'这一轮没有做完：'+y,(r.why==='lost'||r.why==='nohb'?'<p><b class="er">马上用遥控器收油门、上锁。</b>网页现在管不到飞控。</p><p>电机停稳后再插回 USB，等 15 秒。</p>':fc.armed?'<p><b class="er">飞控还没有上锁。</b>请用遥控器收油门、上锁。</p>':'<p>飞控已上锁。</p>')+'<p>怎么都停不下来：只断动力电（USB 不拔），确认遥控器已上锁再接回。</p>'+(r.why==='prop'?'<p><b class="er">请先看清楚四个电机上有没有桨。</b>有桨：只断动力电（USB 不拔），拆桨，再接回。没有桨：可能是有阻力，也可能是误报，这个检测还没用真桨验证过。</p>':'')+roundHtml(r),[['Enter','电机停了，重做这一轮'],...(r.why==='prop'?[['KeyN','确认没有桨，关掉检测再做']]:[]),['Escape','结束测试']],{cls:'bad',sound:'bad'});
+    if(k==='KeyN'){propOff=true;log('你确认没有装桨，关掉桨检测')}if(k==='Escape')break;if(!await readyB())break;const d=await nsh('dmesg');if(d!==null)BASE=d}
   const done=B.rounds.filter(r=>!r.why);
   if(done.length){
     const f=await ask('刹车的手感怎么样？',done.map(r=>'<p><b>第 '+r.no+' 轮</b></p>'+roundHtml(r)).join(''),[['Digit1','太急'],['Digit2','合适'],['Digit3','太软'],['Digit4','四个不一样'],['Digit5','没看清']]);B.feel={Digit1:'太急',Digit2:'合适',Digit3:'太软',Digit4:'四个不一样',Digit5:'没看清'}[f];
@@ -502,21 +527,23 @@ async function brakeTest(){
   if(go&&port&&!fc.armed){show('正在读取测试后的状态…','');B.c1=can(await nsh('uavcan status'))}
   if(ls.get('gps')&&port)await gpsBack();
   // 结论
-  const miss=new Set(),bad=[];for(const r of B.rounds){if(r.stall.length)bad.push('第 '+r.no+' 轮电机 '+r.stall.join('、')+' 解锁后停转');if(r.why)continue;for(const m of[1,2,3,4]){if(!r.idle[m].ok)bad.push('第 '+r.no+' 轮电机 '+m+' 怠速 '+r.idle[m].rpm+' 转，和 '+fc.par[m+':MOT_RPM_MIN']+' 相差超过 10%');const b=r.brake[m].at(-1);if(b&&!brakeOk(b))bad.push('第 '+r.no+' 轮电机 '+m+' 刹车 '+b.ms+' 毫秒，'+b.a+'A，'+(ENDS[b.end]||b.end))}}
+  const miss=new Set(),bad=[];for(const r of B.rounds){if(r.stall.length)bad.push('第 '+r.no+' 轮电机 '+r.stall.join('、')+' 解锁后停转');if(r.why)continue;if(!r.avgOk)bad.push('第 '+r.no+' 轮平均怠速 '+r.avg+' 转，和预期 '+r.exp+' 相差超过 10%');for(const m of[1,2,3,4]){if(!r.idle[m].ok)bad.push('第 '+r.no+' 轮电机 '+m+' 怠速 '+r.idle[m].rpm+' 转，和预期 '+idleRpm(m)+' 相差超过 25%');const b=r.brake[m].at(-1);if(b&&!brakeOk(b))bad.push('第 '+r.no+' 轮电机 '+m+' 刹车 '+b.ms+' 毫秒，'+b.a+'A，'+(ENDS[b.end]||b.end))}}
   for(const m of[1,2,3,4])if(done.length&&!done.some(r=>r.brake[m].length))miss.add(m);
   const de=B.c0&&B.c1?{e:B.c1.err-B.c0.err,n:B.c1.n-B.c0.n,tr:B.c1.tr-B.c0.tr}:null,pc=de&&de.n>0?de.e/de.n*100:null;
   if(pc!==null&&pc>1)bad.push('CAN 硬件错误偏多：'+pc.toFixed(2)+'%');if(B.c1&&B.c1.on.length<4)bad.push('测试后不在线的电调：'+[21,22,23,24].filter(n=>!B.c1.on.includes(n)).map(n=>n-20).join('、'));
   if(miss.size)bad.push('两轮都没有刹车记录：电机 '+[...miss].join('、'));
   const pass=done.length===ROUNDS&&!bad.length,head=done.length<ROUNDS?'没有做完 '+ROUNDS+' 轮':pass?'正常':'有异常';
-  const txtR=[...B.rounds.map(r=>'第 '+r.no+' 轮：'+(r.why?'没有做完，'+(WHY[r.why]||r.why):'完成')+(r.idle[1]?'\n  怠速 '+[1,2,3,4].map(m=>m+'='+r.idle[m].rpm).join(' '):'')+(r.top.some(x=>x)?'\n  推油门最高 '+r.top.map((v,k)=>k+1+'='+v).join(' '):'')+(r.brake?'\n'+[1,2,3,4].map(m=>'  刹车 '+m+'：'+(r.brake[m].map(b=>b.ms+' ms '+b.a+' A '+b.end).join(' + ')||'没有记录')).join('\n'):'')),'你的判断：刹车'+(B.feel||'没有填')+'，怠速'+(B.idle||'没有填'),'CAN：'+(de?'测试中 '+de.n+' 帧，硬件错误 '+de.e+(pc===null?'':'（'+pc.toFixed(3)+'%）')+'，传输错误 '+de.tr:'没有读全')];
+  const txtR=[...B.rounds.map(r=>'第 '+r.no+' 轮：'+(r.why?'没有做完，'+(WHY[r.why]||r.why):'完成')+(r.idle[1]?'\n  怠速 '+[1,2,3,4].map(m=>m+'='+r.idle[m].rpm).join(' '):'')+(r.top.some(x=>x)?'\n  推油门最高 '+r.top.map((v,k)=>k+1+'='+v).join(' '):'')+(r.brake?'\n'+[1,2,3,4].map(m=>'  刹车 '+m+'：'+(r.brake[m].map(b=>b.ms+' ms '+b.a+' A '+b.end).join(' + ')||'没有记录')).join('\n'):'')),'你的判断：刹车'+(B.feel||'没有填')+'，怠速'+(B.idle||'没有填'),'CAN：'+(de?'测试中 '+de.n+' 帧，硬件错误 '+de.e+(pc===null?'':'（'+pc.toFixed(3)+'%）')+'，传输错误 '+de.tr:'没有读全'),'桨检测（未验证）：'+(propOff?'你关掉了':'没有发现桨')];
+  if(LOG.some(x=>x.includes('Motor failure detected'))&&!B.rounds.some(r=>r.stall.length))txtR.push('说明：飞控报过“电机故障”。电机都在正常转，是不装桨时电流太小引起的误报。');
   log('结论：'+head);
   await finish('brake','<p>自动判断：<b class="'+(pass?'ok':'er')+'">'+head+'</b>'+(B.feel?'　你的判断：刹车'+B.feel+'，怠速'+B.idle:'')+'</p>'+(bad.length?LI(bad.map(esc)):'')+(ls.get('gps')?'<p><b class="er">GPS 设置还没有改回来。</b>下次打开网页并连接飞控时会自动改回；改回之前不要飞。</p>':''),['自动判断：'+head,...bad.map(x=>'  '+x),...txtR]);
 }
 async function main(){
   for(;;){
-    idle=true;R=[];res={};LOG.length=0;RAW.length=0;EXTRA=[];BASE='';$('log').textContent='';shown=undefined;buildAir(SCALE,500,100);draw();
+    idle=true;NOTE='';prop=propOff=false;if(!RPMS.includes(target))target=1500;R=[];res={};LOG.length=0;RAW.length=0;EXTRA=[];BASE='';$('log').textContent='';shown=undefined;buildAir(SCALE,500,100);draw();
     const ok='serial'in navigator;
-    if(ok){const k=await ask('选一个测试','<p>按数字键，或者点按钮。</p>',[['Digit1','电机运转'],['Digit2','解锁怠速、油门和刹车']],{sound:null});
+    if(ok){const k=await ask('选一个测试','<p>按数字键，或者点按钮。</p>',[['Digit1','电机运转'],['Digit2','解锁怠速、油门和刹车'],['Digit3','带桨运转'+(PROP_LOCK?'（已锁住）':'')]],{sound:null});
+      if(k==='Digit3'){if(PROP_LOCK){await ask('带桨运转：现在不能用','<p>'+PROP_LOCK+'</p><p>功能已经写好：默认 1000 转，最高 1500 转，单独确认后才转。解除后会在新版网页里开放。</p>',[['Enter','返回']],{sound:null});continue}prop=true;target=PROP_RPMS[0];draw()}
       if(k==='Digit2'){buildAir(8000,1000,200);shown=null;draw();
         if(await ask('请先看完，明白了再按回车','<p class="er"><b>⚠️ 一解锁，四个电机就会自己转起来，不用推油门。网页关掉或拔 USB，电机不会停，只能用遥控器上锁。</b></p>'+
           '<h3>你要做的（条件）</h3>'+LI(['四个电机<b>都没有装桨</b>，飞机固定好。手和线离开电机、倾转和舵面。','退出 Chart / QGC。接通动力电，飞控 USB 插到这台电脑。','用电池，或者实验电源限流调到 <b>10A 以上</b>。','打开遥控器，保持上锁，<b>拿在手里</b>。'])+
@@ -524,20 +551,25 @@ async function main(){
           '<h3 class="no">不要做</h3>'+LI(['解锁时不要拔 USB，不要断动力电。','不要切换窗口：切走以后空格键无效。','不要把油门推过一半。'])+
           '<h3 class="fix">万一做了</h3>'+LI(['解锁时拔了 USB：用遥控器收油门、上锁，停稳后再插回。','解锁时断了动力电：人先离开，油门收到底，上锁，再接回。不上锁就接回，电机会自己转。','切走了窗口：点回网页继续；要急停就用遥控器。','停不下来：只断动力电（USB 不拔），确认遥控器已上锁再接回。']),[['Enter','明白了，开始连接'],['Escape','返回']],{sound:null})==='Enter'){idle=false;brakeMode=true;$('stop').innerHTML='<kbd>空格</kbd>紧急上锁';try{await brakeTest()}finally{brakeMode=false;$('stop').innerHTML=STOPTXT;$('stop').hidden=true}}
         continue}}
-    const p=ask(ok?'请先看完，明白了再按回车':'这个浏览器不能用',ok?
+    const p=ask(ok?(prop?'带桨运转：请先看完':'请先看完，明白了再按回车'):'这个浏览器不能用',prop?
+      '<p class="er"><b>⚠️ 桨会伤人。飞机必须牢牢固定，人站到桨的侧后方，离开至少 3 米。</b></p>'+
+      '<h3>你要做的（条件）</h3>'+LI(['四个桨都装好，方向正确，螺母锁紧。','飞机固定在台架上，拉不动、翻不了。','周围没有人、动物和松散的东西。退出 Chart / QGC。','先插飞控 USB，最后接动力电，遥控器保持<b>上锁</b>。'])+
+      '<h3 class="no">不要做</h3>'+LI(['不要靠近桨。不要解锁，不要动摇杆。','转的时候不要切换窗口。切走了电机会自动停。'])+
+      '<h3 class="fix">万一做了</h3>'+LI(['有人靠近：马上按<b>空格</b>。','按了空格还不停：从远处断动力电（USB 不拔），不要用手碰。','解锁了：电机测试会自动停。用遥控器上锁。'])+
+      '<h3>过程</h3><p>和不装桨的测试一样，但最高只有 '+PROP_RPMS.at(-1)+' 转。靠近飞机之前，先断动力电。</p><div class="opt" id="opt"></div>':ok?
       '<h3>你要做的（条件）</h3>'+LI(['四个电机<b>都没有装桨</b>，飞机固定好。','退出 Chart / QGC。飞控 USB 插到这台电脑。','接通动力电，遥控器保持<b>上锁</b>，放在一边。'])+
       '<h3 class="no">不要做</h3>'+LI(['不要解锁，不要动摇杆：倾转和舵面会跟着摇杆动。','转的时候不要切换窗口。切走了电机会自动停。','不要碰电机和电线。'])+
       '<h3 class="fix">万一做了</h3>'+LI(['解锁了：电机测试会自动停。用遥控器上锁，再按回车重做。','装着桨就开始了：马上按<b>空格</b>；停稳后只断动力电（USB 不拔），拆桨。','按了空格电机还不停：只断动力电（USB 不拔）。'])+
       '<h3>过程</h3><p>电机逐个转 '+ONE_S+' 秒，再四个一起转 '+ALL_S+' 秒。每次停下后问你对不对。需要你时会响提示声。</p><div class="opt" id="opt"></div>'
       :'<p>请用 Chrome 或 Edge 打开这个网页（89 版以上）。如果已经是 Chrome，网址必须以 https 开头，或直接双击打开文件。</p>',ok?[['Enter','明白了，开始连接'],['Escape','返回']]:[['Enter','知道了']],{sound:null});
-    if(ok){$('opt').innerHTML=M.map(m=>'<label><input type="checkbox" value="'+m.n+'"'+(sel.has(m.n)?' checked':'')+'> 电机 '+m.n+' '+m.pos+'</label>').join('')+'<label><input type="checkbox" value="all"'+(sel.has('all')?' checked':'')+'> 四个一起</label>'+RPMS.map(v=>'<label><input type="radio" name="lv" value="'+v+'"'+(v===target?' checked':'')+'> '+v+' RPM</label>').join('');
+    if(ok){$('opt').innerHTML=M.map(m=>'<label><input type="checkbox" value="'+m.n+'"'+(sel.has(m.n)?' checked':'')+'> 电机 '+m.n+' '+m.pos+'</label>').join('')+'<label><input type="checkbox" value="all"'+(sel.has('all')?' checked':'')+'> 四个一起</label>'+(prop?PROP_RPMS:RPMS).map(v=>'<label><input type="radio" name="lv" value="'+v+'"'+(v===target?' checked':'')+'> '+v+' RPM</label>').join('');
       $('opt').onchange=e=>{const t=e.target;if(t.type==='radio')target=+t.value;else{const k=t.value==='all'?'all':+t.value;t.checked?sel.add(k):sel.delete(k)}draw()}}
     if(await p==='Escape'||!ok)continue;idle=false;
     const todo=M.filter(m=>sel.has(m.n)).map(m=>[m.n]);if(sel.has('all'))todo.push([1,2,3,4]);
     if(!todo.length){await ask('没有选择要测的电机','',[['Enter','回去选']],{sound:null});continue}
     log('网页 v'+VER+'，'+navigator.userAgent);
     if(await connect()&&await ready()){
-      if(await ask('最后确认：三条都做到了吗？',LI(['四个电机<b>都没有装桨</b>','飞机已经<b>固定好</b>','人、手和工具都<b>离开了电机</b>'])+'<p>按回车后，电机 '+todo[0]+' 会在倒数 3 秒后转动。</p>',[['Enter','都做到了，开始'],['Escape','没有，先不开始']])==='Enter')
+      if(prop?await ask('再确认一次：带桨运转，'+target+' 转',LI(['四个桨<b>已经装好、锁紧</b>','飞机<b>固定牢固</b>','<b>所有人</b>离开桨至少 3 米'])+'<p>按 P 后，倒数 3 秒就转。回车在这里不起作用。</p>',[['KeyP','都做到了，带桨运转'],['Escape','不转']])==='KeyP':await ask('最后确认：三条都做到了吗？',LI(['四个电机<b>都没有装桨</b>','飞机已经<b>固定好</b>','人、手和工具都<b>离开了电机</b>'])+'<p>按回车后，电机 '+todo[0]+' 会在倒数 3 秒后转动。</p>',[['Enter','都做到了，开始'],['Escape','没有，先不开始']])==='Enter')
         for(const t of todo)if(!await step(t))break}
     if(ls.get('gps')&&port)await gpsBack();
     await finish();
