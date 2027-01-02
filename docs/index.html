@@ -46,7 +46,7 @@ textarea{font:inherit;width:100%;min-height:76px;padding:8px;border:1px solid va
 </main><button id="stop" hidden><kbd>空格</kbd>立即停止电机</button>
 <script>
 'use strict';
-const VER='0.4.0';
+const VER='0.5.0';
 /* ---------- 常量：改动前请看 README 的“安全设计” ---------- */
 const HOLD_S=0.7,          // 每条指令在飞控里的有效时间。网页没了，飞控到时间自己停电机（飞控自带上限 3 秒）
       SEND_MS=200,         // 重发间隔
@@ -110,7 +110,7 @@ const mList=c=>{const[a]=buf(2);a[0]=fc.sys;a[1]=c;return pack(21,a)};
 const mRun=(m,v)=>mCmd(310,[Math.min(v,MAX_V),HOLD_S,0,0,m,0,0]), mOff=m=>mCmd(310,[NaN,0,0,0,m,0,0]);
 
 const fc={};
-function resetFc(){Object.assign(fc,{sys:0,hb:0,armed:false,rpm:[0,0,0,0],volt:[0,0,0,0],amp:[0,0,0,0],temp:[0,0,0,0],online:0,tS:0,tI:0,par:{},ver:'',ack:null,mode:0,thr:0,rc:-1e9,gps:-1e9,txt:'',txtT:0,sh:''})}
+function resetFc(){Object.assign(fc,{sys:0,hb:0,armed:false,rpm:[0,0,0,0],volt:[0,0,0,0],amp:[0,0,0,0],temp:[0,0,0,0],online:0,tS:0,tI:0,par:{},ver:'',up:0,ack:null,mode:0,thr:0,rc:-1e9,gps:-1e9,txt:'',txtT:0,sh:''})}
 resetFc();
 let rx=new Uint8Array(0);
 function feed(d){
@@ -138,7 +138,7 @@ function onMsg(id,sys,comp,p,v){
   if(id===69){fc.thr=(v.getInt16(4,true)+1000)/20;fc.rc=now();return}      // 油门杆：-1000～1000
   if(id===24){fc.gps=now();return}
   if(id===126){if(p[6]===10&&p[7]&1)fc.sh+=String.fromCharCode(...p.subarray(9,9+Math.min(70,p[8])));return}
-  if(id===291&&p[56]===0){for(let k=0;k<4;k++){fc.rpm[k]=v.getInt32(8+k*4,true);fc.volt[k]=v.getFloat32(24+k*4,true);const a=v.getFloat32(40+k*4,true);fc.amp[k]=Number.isFinite(a)?a:0}   // 电机停着时电调报的电流不是数字
+  if(id===291&&p[56]===0){fc.up=Number(v.getBigUint64(0,true));for(let k=0;k<4;k++){fc.rpm[k]=v.getInt32(8+k*4,true);fc.volt[k]=v.getFloat32(24+k*4,true);const a=v.getFloat32(40+k*4,true);fc.amp[k]=Number.isFinite(a)?a:0}   // 电机停着时电调报的电流不是数字
   fc.tS=now();sample();draw()}
   else if(id===290&&p[42]===0){for(let k=0;k<4;k++)fc.temp[k]=v.getInt16(34+k*2,true)/100;fc.online=p[45];fc.tI=now();draw()}
   else if(id===22){const f=v.getFloat32(0,true);fc.par[str(p,8,16)]=p[24]===9?f:v.getInt32(0,true)}
@@ -147,15 +147,18 @@ function onMsg(id,sys,comp,p,v){
 }
 
 /* ---------- 串口 ---------- */
+let raw=false,rawBuf='';                            // raw：USB 现在是命令行，不是 MAVLink（只在插拔测试里用）
+const txRaw=t=>tx(new TextEncoder().encode(t),true);
 let port=null,writer=null,reader=null,busy=0,hbT=0;
 function tx(b,must){if(!writer||(busy>2&&!must))return false;busy++;writer.write(b).then(()=>{busy--},()=>{busy--;gone('写入失败')});return true}
 function gone(why){if(!port)return;const p=port,w=writer;port=null;writer=null;clearInterval(hbT);log('USB 断开：'+why);$('link').textContent='飞控：未连接';if(spin)abort('USB 断开了');shut(p,w)}
 async function shut(p,w){try{await reader.cancel()}catch{}try{w.releaseLock()}catch{}try{await p.close()}catch{}}
-async function openPort(all){
+async function openPort(all,asText=false){
   let p=null;if(!all){const g=(await navigator.serial.getPorts()).filter(x=>x.getInfo().usbVendorId===0x26ac);if(g.length===1)p=g[0]}
   p=p||await navigator.serial.requestPort(all?{}:{filters:[{usbVendorId:0x26ac}]});
-  await p.open({baudRate:57600,bufferSize:65536});resetFc();rx=new Uint8Array(0);busy=0;port=p;writer=p.writable.getWriter();
-  (async()=>{try{while(port===p&&p.readable){reader=p.readable.getReader();try{for(;;){const{value,done}=await reader.read();if(done)break;feed(value)}}finally{reader.releaseLock()}if(port===p)await sleep(20)}}catch(e){if(port===p)gone(e.name||'读取失败')}})();
+  await p.open({baudRate:57600,bufferSize:65536});resetFc();rx=new Uint8Array(0);raw=asText;rawBuf='';busy=0;port=p;writer=p.writable.getWriter();
+  (async()=>{try{while(port===p&&p.readable){reader=p.readable.getReader();try{for(;;){const{value,done}=await reader.read();if(done)break;if(raw)rawBuf+=String.fromCharCode(...value);else feed(value)}}finally{reader.releaseLock()}if(port===p)await sleep(20)}}catch(e){if(port===p)gone(e.name||'读取失败')}})();
+  if(raw)return;                                    // 命令行方式绝不能发心跳，否则飞控会启动 MAVLink
   tx(mHB());hbT=setInterval(()=>{tx(mHB());if(fc.hb&&now()-fc.hb>4000&&spin)abort('飞控 4 秒没有应答')},1000);
 }
 async function closePort(){if(!port)return;const p=port,w=writer;port=null;writer=null;clearInterval(hbT);await shut(p,w);$('link').textContent='飞控：已断开（可以打开 Chart）'}
@@ -223,7 +226,7 @@ const dead=ms.filter(m=>s.smp.slice(-3).every(x=>Math.abs(x[m])<=500));   // 看
 }
 const med=a=>{const b=[...a].sort((x,y)=>x-y);return b[b.length>>1]||0};
 function judge(r,ms){                              // 每个电机：起转时间、稳定转速、中途掉速；别的电机有没有动
-  const o={};for(const m of ms){const q=r.s.smp.map(x=>[x[0],Math.abs(x[m])]),f=q.find((x,i)=>i+2<q.length&&x[1]>500&&q[i+1][1]>500&&q[i+2][1]>500),st=f?q.filter(x=>x[0]>f[0]+1500).map(x=>x[1]):[],md=med(st);
+  const o={};for(const m of ms){const q=r.s.smp.map(x=>[x[0],Math.abs(x[m])]),f=q.find((x,i)=>i+3<q.length&&q.slice(i,i+4).every(y=>y[1]>500)),st=f?q.filter(x=>x[0]>f[0]+1500).map(x=>x[1]):[],md=med(st);
     o[m]={start:f?+(f[0]/1000).toFixed(1):null,rpm:md,min:st.length?Math.min(...st):0,max:st.length?Math.max(...st):0,dip:st.filter(x=>x<md*.85).length,off:!!md&&Math.abs(md-target)>target*.05,tgt:target,why:r.why}}
   const oth=[1,2,3,4].filter(m=>!ms.includes(m)&&r.s.smp.filter(x=>Math.abs(x[m])>300).length>1);
   return{o,oth,gap:Math.round(r.s.gap)};
@@ -252,7 +255,7 @@ function buildAir(max,big,sm){SC={max,big,sm};$('air').innerHTML='<div class="no
 buildAir(SCALE,500,100);
 function draw(){
   const live=port&&now()-fc.tS<2000;
-  if(port&&fc.sys)$('link').textContent='飞控：已连接，'+(fc.armed?'已解锁':'已上锁');
+  if(port&&raw)$('link').textContent='飞控：已连接';else if(port&&fc.sys)$('link').textContent='飞控：已连接，'+(fc.armed?'已解锁':'已上锁');
   const g=shown===undefined?target:shown;if(brakeMode)$('stop').hidden=!(watch||fc.armed&&port);
   for(const m of[1,2,3,4]){const i=m-1,r=res[m],rpm=Math.abs(fc.rpm[i]);
     $('m'+m).className='m'+(spin&&spin.ms.includes(m)?' on':'')+(sel.has(m)||sel.has('all')?'':' off');
@@ -350,14 +353,15 @@ async function upload(f,s,dir=f.replace(/^.*?_(\d{4})(\d\d)\d\d_.*$/,'$1-$2')){ 
     if(i<2)await sleep(2000)}
   return cut?'网络不通':'GitHub 暂时没有接受';
 }
-let NOTE='';const noteBox=()=>'<p><label>对这次测试的评价（可以不填，随日志一起上传）<textarea id="note" maxlength="2000" placeholder="例如：刹车有嗒嗒声，仪表很清楚">'+esc(NOTE)+'</textarea></label></p><p>在框里按回车是换行。写完点“上传”，或按 Ctrl+回车。</p>';
+let NOTE='',replug=false;                          // replug：USB 还停在命令行，要重新插一次才能再用
+const noteBox=()=>'<p><label>对这次测试的评价（可以不填，随日志一起上传）<textarea id="note" maxlength="2000" placeholder="例如：刹车有嗒嗒声，仪表很清楚">'+esc(NOTE)+'</textarea></label></p><p>在框里按回车是换行。写完点“上传”，或按 Ctrl+回车。</p>';
 $('now').addEventListener('input',e=>{if(e.target.id==='note'){NOTE=e.target.value;clearInterval(beepT)}});
 async function finish(kind='motor',sum='',lines=[]){
   await closePort();let f,s;
   if(kind==='motor'){[f,s]=report();
   sum=R.length?LI(R.map(x=>esc(x.name)+'：'+(x.user?x.user==='正常'&&(x.r.oth.length||Object.values(x.r.o).some(o=>o.dip||o.off))?'你说正常，<b class="wa">但数据有异常</b>':x.user==='正常'?'<span class="ok">正常</span>':'<b class="er">'+esc(x.user)+'</b>':'<span class="wa">没有做完</span>'))):'<p>没有转过电机。</p>'}
-  else{const d=new Date();f='web_brake_'+d.getFullYear()+two(d.getMonth()+1)+two(d.getDate())+'_'+hms().replace(/:/g,'')+'.txt';
-  s=['台架网页 解锁怠速和刹车测试 v'+VER,'时间 '+d.toLocaleString('zh-CN')+'，飞控固件 '+(fc.ver||'未知'),'','=== 结果',...lines,'','=== 过程',...LOG,'','=== 飞控控制台',...EXTRA,'','=== 采样（秒,-,转速1-4,电流1-4,电压1-4,解锁,油门杆%）',...RAW,''].join('\n')}
+  else{const d=new Date();f='web_'+kind+'_'+d.getFullYear()+two(d.getMonth()+1)+two(d.getDate())+'_'+hms().replace(/:/g,'')+'.txt';
+  s=['台架网页 '+(kind==='usb'?'USB 插拔测试':'解锁怠速和刹车测试')+' v'+VER,'时间 '+d.toLocaleString('zh-CN')+'，飞控固件 '+(fc.ver||'未知'),'','=== 结果',...lines,'','=== 过程',...LOG,'','=== 飞控控制台',...EXTRA,'','=== 采样（秒,-,转速1-4,电流1-4,电压1-4,解锁,油门杆%）',...RAW,''].join('\n')}
   const s0=s;let t='测试结束。上传日志吗？',h=sum,cls='',sound='ok',end='';
   for(;;){
     if(!direct())$('cfg').open=true;
@@ -370,7 +374,7 @@ async function finish(kind='motor',sum='',lines=[]){
     if(!e){end='已上传';h='<p>在对话里说一声“看日志”就行。</p>';break}
     log('上传失败：'+e);t='没有上传成功：'+e;h='<p>日志还在，没有丢。'+(e==='网络不通'?'网络恢复后再按回车。':'请在页面下方检查令牌，再按回车。')+'</p>';cls='bad';sound='bad';if(e!=='网络不通')$('cfg').open=true;
   }
-  log(end);await ask(end,h+'<p>飞控已断开，可以打开 Chart。</p>'+(prop?'<p>靠近飞机之前，<b>先断动力电</b>。</p>':'<p>现在<b>仍然不要装桨</b>。</p>'),[['Enter','回到开头']],{sound:null});
+  log(end);await ask(end,h+(replug?'<p><b class="wa">请把飞控的 USB 拔下 5 秒再插回</b>（动力电不用断），之后才能用 Chart 或再做测试。</p>':'<p>飞控已断开，可以打开 Chart。</p>')+''+(prop?'<p>靠近飞机之前，<b>先断动力电</b>。</p>':'<p>现在<b>仍然不要装桨</b>。</p>'),[['Enter','回到开头']],{sound:null});
 }
 /* ========== 解锁怠速、油门、上锁刹车（电调 4.6.5 起） ==========
    解锁、油门和上锁都由你用遥控器做；网页只提示、监看、记录。网页永远不发解锁指令。
@@ -381,12 +385,12 @@ function mSet(n,val){const[a,v]=buf(23);v.setInt32(0,val,true);a[4]=fc.sys;a[5]=
 function mShell(t,flags){const[a,v]=buf(79);a[6]=10;a[7]=flags;a[8]=t.length;for(let i=0;i<t.length;i++)a[9+i]=t.charCodeAt(i);return pack(126,a)}
 /* 控制台：只放行这两条只读命令，只在上锁时用。绝不能加 uavcan param，它会让飞控崩溃 */
 const SHELL=['uavcan status','dmesg'];
-async function nsh(c){
-  if(!SHELL.includes(c)||fc.armed||!port)return null;
+async function nsh(c,ms=9000){
+  if(!SAFE(c)||fc.armed||!port)return null;
   const quiet=async ms=>{let n=-1,t=now();while(now()-t<ms){if(fc.sh.length!==n){n=fc.sh.length;t=now()}await sleep(30)}};
   fc.sh='';tx(mShell('\n',2),true);if(!await until(()=>fc.sh.includes('nsh>'),4000)){tx(mShell('',0),true);return null}
   await quiet(250);if(fc.armed){tx(mShell('',0),true);return null}
-  fc.sh='';tx(mShell(c+'\n',2),true);const ok=await until(()=>/nsh> *(\x1b\[K)?$/.test(fc.sh)&&fc.sh.length>c.length+8,9000);await quiet(200);
+  fc.sh='';tx(mShell(c+'\n',2),true);const ok=await until(()=>/nsh> *(\x1b\[K)?$/.test(fc.sh)&&fc.sh.length>c.length+8,ms);await quiet(200);
   tx(mShell('',0),true);                            // 用完就关，还给飞控内存
   const t=fc.sh.replace(/\x1b\[[0-9;?]*[A-Za-z]/g,'').replace(/\r/g,'').replace(/nsh> *$/,'');EXTRA.push('--- '+hms()+' '+c+(ok?'':'（没有收完）')+'\n'+t.trim());
   return ok&&!/command not found/.test(t)?t:null;
@@ -538,12 +542,100 @@ async function brakeTest(){
   log('结论：'+head);
   await finish('brake','<p>自动判断：<b class="'+(pass?'ok':'er')+'">'+head+'</b>'+(B.feel?'　你的判断：刹车'+B.feel+'，怠速'+B.idle:'')+'</p>'+(bad.length?LI(bad.map(esc)):'')+(ls.get('gps')?'<p><b class="er">GPS 设置还没有改回来。</b>下次打开网页并连接飞控时会自动改回；改回之前不要飞。</p>':''),['自动判断：'+head,...bad.map(x=>'  '+x),...txtR]);
 }
+/* ========== USB 插拔测试（代替 UBT30） ==========
+   目的：拔 USB 时飞控的串口还被程序占着，看会不会崩溃。每轮只拔插一次。
+   飞控收到连续 3 个回车就在 USB 上开命令行，收到心跳就启动 MAVLink；插回以后由网页决定下一轮用哪种。
+   命令行方式：让一条只读命令一直占着串口，做完就重发，所以什么时候拔都算数。 */
+const USB_MODES=['mav','sh','sh','sh','mav','sh','sh','sh'],HOLDCMD='listener sensor_accel -r 10 -n 200';
+const WAIT_SH=24,WAIT_MAV=8;                        // 拔掉后等几秒再插：占着串口的命令最长还要 20 秒才结束
+const clean=t=>t.replace(/\x1b\[[0-9;?]*[A-Za-z]/g,'').replace(/\r/g,'');
+const SAFE=c=>SHELL.includes(c)||c==='free'||c==='ls /fs/microsd'||/^cat \/fs\/microsd\/fault_[0-9_]+\.log$/.test(c);   // 全是只读命令
+async function rawCmd(c,ms=9000){                  // USB 直接就是命令行时
+  if(!SAFE(c)||!port||!raw)return null;
+  rawBuf='';txRaw(c+'\r');const ok=await until(()=>!port||/nsh> *$/.test(clean(rawBuf))&&rawBuf.length>c.length+4,ms);await sleep(150);
+  const t=clean(rawBuf).replace(/nsh> *$/,'').trim();EXTRA.push('--- '+hms()+' '+c+(ok?'':'（没有收完）')+'\n'+t);return ok&&port&&!/command not found/.test(t)?t:null}
+const sh=(c,ms)=>raw?rawCmd(c,ms):nsh(c,ms);
+const faults=t=>[...new Set(t.match(/fault_[0-9_]+\.log/g)||[])].sort();
+const memFree=t=>{const m=t&&t.match(/^\s*(?:Umem:?)?\s*(\d{4,})\s+(\d+)\s+(\d+)/m);return m?+m[3]:null};
+const guard=l=>/ttyACM|serdis/.test(l)&&/still open|closed after|using it again/.test(l);   // 新固件的保护起作用时会写这几行
+/* 显示提示，等条件成立，或你按 Esc */
+async function waitFor(title,html,cond,opts={}){
+  let k='';const p=ask(title,html,[['Escape','结束测试']],opts);p.then(v=>{k=v});
+  for(;;){if(k)return false;const v=cond();if(v){pending=null;clearInterval(beepT);$('keys').textContent='';return v}await sleep(50)}}
+async function granted(){return(await navigator.serial.getPorts()).some(x=>x.getInfo().usbVendorId===0x26ac)}
+async function reopen(mode,ms=75000){              // 插回以后重新连上。返回 '' 或原因
+  const t0=now();let asked=false;
+  while(now()-t0<ms){
+    if(!await granted()){if(!asked&&now()-t0>12000){asked=true;if(await ask('没有看到飞控的 USB','<p>请确认 USB 已经插好，等 15 秒再按回车。</p><p>如果弹出窗口，选 PX4 那一行，再点“连接”。</p>',[['Enter','插好了'],['Escape','结束测试']],{cls:'bad',sound:'bad'})==='Escape')return'你结束了测试'}else if(!asked){await sleep(300);continue}}
+    try{await openPort(false,mode==='sh')}catch(e){log('重新连接：'+(e.name||e));if(asked)asked=false;await sleep(700);continue}
+    if(mode==='sh'){for(let i=0;i<8&&port&&!/nsh>/.test(clean(rawBuf));i++){txRaw('\r\r\r\r');await until(()=>!port||/nsh>/.test(clean(rawBuf)),1500)}if(port&&/nsh>/.test(clean(rawBuf))){await sleep(500);return''}}
+    else if(await until(()=>!port||fc.sys,12000)&&port)return'';
+    await closePort();await sleep(700)}
+  return'75 秒内没有应答'}
+async function uCheck(U,when){                      // 每轮之后：新的崩溃记录、有没有重启、保护记录、内存。返回 '' 或问题
+  const l=await sh('ls /fs/microsd',15000),d=await sh('dmesg',15000),m=await sh('free');
+  if(l===null||d===null)return'命令行没有正常回答';
+  const up=raw?0:fc.up,nw=faults(l).filter(f=>!U.base.includes(f)),add=U.d?fresh(U.d,d):[];U.d=d;
+  const g=add.filter(guard);if(g.length)U.guard.push(when);for(const x of g)log('飞控：'+x);
+  const fr=memFree(m);if(fr!==null)U.mem.push(fr);
+  log(when+'：崩溃记录 '+faults(l).length+' 份'+(nw.length?'，新增 '+nw.join('、'):'')+'，空闲内存 '+(fr===null?'没读到':Math.round(fr/1024)+' KB'));
+  ls.set('faults',JSON.stringify(faults(l)));
+  if(nw.length){U.crash=nw;show('发现新的崩溃记录，正在读取…','<p>最多 1 分钟。<b>不要断动力电，不要拔 USB，不要解锁。</b></p>','bad');for(const f of nw)await sh('cat /fs/microsd/'+f,60000);return'飞控崩溃过：'+nw.join('、')}
+  if(up&&U.up&&up<U.up)return'飞控重启过，但没有崩溃记录';if(up)U.up=up;
+  return''}
+async function usbTest(){
+  log('网页 v'+VER+'，'+navigator.userAgent);
+  const U={base:[],d:null,guard:[],mem:[],up:0,crash:null,done:0,held:0},N=USB_MODES.length;let stop='',err='';
+  const go=async()=>{
+    if(!await connect()){stop='没有连上飞控';return}
+    for(;;){
+      const t0=now();show('正在检查飞控…','');await until(()=>fc.hb>t0&&now()-fc.tS<1000&&fc.volt.every(v=>v>18),5000);
+      const bad=fc.armed?['飞控是解锁状态','<p>请用遥控器<b>上锁</b>。</p>']:now()-fc.tS>1500||!fc.volt.every(v=>v>18)?['没有看到动力电','<p>请接通<b>动力电</b>，USB 保持插着，等 10 秒。只靠 USB 供电时，一拔线飞控就断电，测试没有意义。</p>']:null;
+      if(!bad)break;log('检查没有通过：'+bad[0]);if(await ask(bad[0],bad[1],[['Enter','处理好了，重新检查'],['Escape','结束']],{cls:'bad',sound:'bad'})==='Escape'){stop='条件不满足';return}
+      if(!port&&!await connect()){stop='没有连上飞控';return}}
+    show('正在读取开始前的状态…','<p>约 10 秒，先不要拔线。</p>');
+    const l=await sh('ls /fs/microsd',15000);if(l===null){err='命令行没有正常回答';return}
+    let seen=null;try{seen=JSON.parse(ls.get('faults')||'null')}catch{}
+    U.base=seen?faults(l).filter(f=>seen.includes(f)):faults(l);      // 上次测试以后才出现的，也要报
+    if(err=await uCheck(U,'开始前'))return;
+    for(let i=0;i<N;i++){
+      const no='第 '+(i+1)+'/'+N+' 轮：',m=USB_MODES[i];
+      if(m==='sh'){rawBuf='';txRaw(HOLDCMD+'\r');if(!await until(()=>!port||/TOPIC: sensor_accel/.test(rawBuf),4000)||!port){if(port){err='占住串口的命令没有运行';return}}
+        await until(()=>/timestamp: \d+ \(/.test(rawBuf),2000);const u=rawBuf.match(/timestamp: (\d+) \(/);if(u&&port){if(+u[1]<U.up){err='飞控重启过，但没有崩溃记录';txRaw('q');return}U.up=+u[1]}}
+      let run=m==='sh';                            // 这条命令是不是正在占着串口
+      const r=await waitFor(no+'请拔掉 USB','<p>只拔飞控的 USB，<b>动力电不要断</b>。</p>',()=>{
+        if(!port)return'gone';
+        if(m==='sh'){if(rawBuf.length>4e4)rawBuf=rawBuf.slice(-2000);run=!/nsh> *$/.test(clean(rawBuf.slice(-60)));if(!run){rawBuf='';txRaw(HOLDCMD+'\r');run=true}}});
+      if(!r){if(port&&raw)txRaw('q');stop='你结束了测试';return}
+      if(m==='sh')U.held++;log(no+'USB 已拔掉，'+(m==='sh'?'拔的时候串口正被命令占着':'拔的时候正在传数据'));
+      for(let k=m==='sh'?WAIT_SH:WAIT_MAV;k>0;k--){show(no+'先不要插，还有 '+k+' 秒','<p>网页会提示什么时候插回。</p>','run');await sleep(1000)}
+      const nx=USB_MODES[i+1]||'mav',early=await granted();
+      if(early)log('还没提示就插回了');
+      else{let ok=false;const iv=setInterval(async()=>{ok=await granted()},250),t=now();const q=await waitFor(no+'请插回 USB','<p>插好以后网页自动继续。</p>',()=>ok||now()-t>30000);clearInterval(iv);if(!q){stop='你结束了测试';return}}
+      show(no+'正在重新连接并检查…','<p>最多 1 分半钟，先不要拔线。</p>','run');
+      if(err=await reopen(nx)){if(err==='你结束了测试'){stop=err;err=''}else err='插回 USB 以后'+err;return}
+      if(err=await uCheck(U,'第 '+(i+1)+' 轮后'))return;
+      U.done++;log(no+'正常');snd.ok()}
+  };
+  await go();if(raw){replug=true;if(port){txRaw('exit\r');await sleep(300)}}
+  if(ls.get('gps')&&port&&!raw)await gpsBack();
+  const pass=!err&&!stop&&U.done===N,head=err||stop||'正常，'+N+' 轮都没有崩溃';if(err)log('⚠️ '+err);log('结论：'+head);
+  const mem=U.mem.length?'空闲内存 '+U.mem.map(x=>Math.round(x/1024)).join(' → ')+' KB':'空闲内存没有读到';
+  const L=['做完 '+U.done+' / '+N+' 轮，其中 '+U.held+' 次是在串口被占用时拔的','飞控的 USB 保护起过作用：'+(U.guard.length?U.guard.join('、'):'没有看到记录'),mem];
+  await finish('usb','<p>自动判断：<b class="'+(pass?'ok':err?'er':'wa')+'">'+esc(head)+'</b></p>'+LI(L.map(esc))+(err?'<p><b class="er">动力电先不要断，不要解锁。</b>请先上传日志。</p>':''),['自动判断：'+head,...L]);
+}
 async function main(){
   for(;;){
-    idle=true;NOTE='';prop=propOff=false;if(!RPMS.includes(target))target=1500;R=[];res={};LOG.length=0;RAW.length=0;EXTRA=[];BASE='';$('log').textContent='';shown=undefined;buildAir(SCALE,500,100);draw();
+    idle=true;NOTE='';replug=prop=propOff=false;if(!RPMS.includes(target))target=1500;R=[];res={};LOG.length=0;RAW.length=0;EXTRA=[];BASE='';$('log').textContent='';shown=undefined;buildAir(SCALE,500,100);draw();
     const ok='serial'in navigator;
-    if(ok){const k=await ask('选一个测试','<p>按数字键，或者点按钮。</p>',[['Digit1','电机运转'],['Digit2','解锁怠速、油门和刹车'],['Digit3','带桨运转'+(PROP_LOCK?'（已锁住）':'')]],{sound:null});
-      if(k==='Digit3'){if(PROP_LOCK){await ask('带桨运转：现在不能用','<p>'+PROP_LOCK+'</p><p>功能已经写好：默认 1000 转，最高 1500 转，单独确认后才转。解除后会在新版网页里开放。</p>',[['Enter','返回']],{sound:null});continue}prop=true;target=PROP_RPMS[0];draw()}
+    if(ok){const k=await ask('选一个测试','<p>按数字键，或者点按钮。</p>',[['Digit1','电机运转'],['Digit2','解锁怠速、油门和刹车'],['Digit3','USB 插拔'],['Digit4','带桨运转'+(PROP_LOCK?'（已锁住）':'')]],{sound:null});
+      if(k==='Digit3'){
+        if(await ask('请先看完，明白了再按回车','<p>看拔 USB 会不会让飞控崩溃。共 '+USB_MODES.length+' 轮，约 6 分钟。电机不转，你只需要按提示拔、插 USB。</p>'+
+          '<h3>你要做的（条件）</h3>'+LI(['四个电机都没有装桨。遥控器保持<b>上锁</b>。','<b>动力电接通，全程不断</b>。飞控 USB 插到这台电脑。','退出 Chart / QGC。手离开倾转和舵面：飞控万一重启，舵机会动。'])+
+          '<h3 class="no">不要做</h3>'+LI(['不要断动力电，不要解锁，不要按飞控的复位键，不要打开 Chart。','没有提示时不要拔或插 USB。'])+
+          '<h3 class="fix">万一做了</h3>'+LI(['没提示就拔了：插回去，按 Esc 结束，再重做。','解锁了：先上锁，按 Esc 结束，再重做。','断了动力电：全断电（动力电和 USB 都拔）10 秒，先接动力电，再插 USB，等 1 分钟，再重做。','飞控崩溃了：<b>不要断动力电</b>，网页会读出记录。']),[['Enter','明白了，开始连接'],['Escape','返回']],{sound:null})==='Enter'){idle=false;shown=null;draw();await usbTest()}
+        continue}
+      if(k==='Digit4'){if(PROP_LOCK){await ask('带桨运转：现在不能用','<p>'+PROP_LOCK+'</p><p>功能已经写好：默认 1000 转，最高 1500 转，单独确认后才转。解除后会在新版网页里开放。</p>',[['Enter','返回']],{sound:null});continue}prop=true;target=PROP_RPMS[0];draw()}
       if(k==='Digit2'){buildAir(8000,1000,200);shown=null;draw();
         if(await ask('请先看完，明白了再按回车','<p class="er"><b>⚠️ 一解锁，四个电机就会自己转起来，不用推油门。网页关掉或拔 USB，电机不会停，只能用遥控器上锁。</b></p>'+
           '<h3>你要做的（条件）</h3>'+LI(['四个电机<b>都没有装桨</b>，飞机固定好。手和线离开电机、倾转和舵面。','退出 Chart / QGC。接通动力电，飞控 USB 插到这台电脑。','用电池，或者实验电源限流调到 <b>10A 以上</b>。','打开遥控器，保持上锁，<b>拿在手里</b>。'])+
