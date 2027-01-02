@@ -7,9 +7,9 @@ from pymavlink.generator.mavcrc import x25crc
 
 class FC:
     def __init__(s, **o):
-        s.o = dict(armed=False, online=15, volt=24.5, ec=(700, 7500), fac=0., esc=None, dead=[], cross={}, deny=False, mute=False, mode=7, thr=0., rc=True, gps=True, badgps=False, pubarm=0, brake=(456, 12, 'stopped'), nobrake=[], stuck=[], shell=True, props=[], crash=0, reboot=0, guard=True); s.o.update(o)
+        s.o = dict(armed=False, online=15, volt=24.5, ec=(700, 7500), fac=0., esc=None, dead=[], cross={}, deny=False, mute=False, mode=7, thr=0., rc=True, gps=True, badgps=False, pubarm=0, brake=(456, 12, 'stopped'), nobrake=[], stuck=[], shell=True, props=[], crash=0, reboot=0, guard=True, ver='9923ca44'); s.o.update(o)
         s.mav = mv.MAVLink(None, 1, 1); s.rx = mv.MAVLink(None); s.rx.robust_parsing = True
-        s.val, s.until, s.rpm = {}, 0, [0.] * 4; s.cmds, s.hist, s.last, s.launched = [], [], time.time(), False; s.on = [0] * 4; s.t1 = s.t2 = 0; s.out = b''; s.counted = {}; s.gpscfg = 201; s.cons = ['boot line %d' % k for k in range(30)]; s.sh = s.shout = ''; s.shopen = False; s.was = False; s.ta = 0; s.flown = False; s.t3 = s.t4 = 0; s.writes = []; s.frames = 100000; s.cmdlog = []; s.nsh = False; s.line = b''; s.hold = 0; s.holdn = 0; s.plugs = 0; s.heldpull = 0; s.files = ['fault_2026_12_31_14_03_33.log']; s.boot = time.time() - 600; s.term = b''
+        s.val, s.until, s.rpm = {}, 0, [0.] * 4; s.cmds, s.hist, s.last, s.launched = [], [], time.time(), False; s.on = [0] * 4; s.t1 = s.t2 = 0; s.out = b''; s.counted = {}; s.gpscfg = 201; s.cons = ['boot line %d' % k for k in range(30)]; s.sh = s.shout = ''; s.shopen = False; s.was = False; s.ta = 0; s.flown = False; s.t3 = s.t4 = 0; s.writes = []; s.frames = 100000; s.cmdlog = []; s.nsh = False; s.line = b''; s.hold = 0; s.holdn = 0; s.plugs = 0; s.heldpull = s.kept = 0; s.files = ['fault_2026_12_31_14_03_33.log']; s.boot = time.time() - 600; s.term = b''
     def raw(s, i, p, extra):
         p = p.rstrip(b'\0') or b'\0'; h = struct.pack('<BBBBBBHB', len(p), 0, 0, s.mav.seq, 1, 1, i & 65535, 0); s.mav.seq = (s.mav.seq + 1) & 255
         c = x25crc(h + p); c.accumulate(bytes([extra])); return b'\xfd' + h + p + struct.pack('<H', c.crc)
@@ -18,19 +18,23 @@ class FC:
         s.plugs += 1; s.out = b''; s.shout = ''; s.shopen = False
         if s.nsh and s.hold:
             s.heldpull += 1
-            if s.o['guard']: s.cons += ['/dev/ttyACM0: still open (1), not freed yet', '/dev/ttyACM0: closed after 17 s, freeing it']
+            s.kept += bool(s.o['guard'])
         if s.o['crash'] == s.plugs: s.files.append('fault_2027_01_02_16_00_00.log')
         if s.plugs in (s.o['crash'], s.o['reboot']): s.boot = time.time()
         s.launched = s.nsh = False; s.hold = 0; s.term = s.line = b''; s.rx = mv.MAVLink(None); s.rx.robust_parsing = True
     def text(s, c):                                           # 只读命令的回答
+        if c == 'cat /proc/uptime': s.cmdlog.append(c); return '%10.2f\r\n' % (time.time() - s.boot)
+        if c == 'hardfault_log timers':
+            assert s.o['ver'] == '511344ea', '只有诊断版才有这条命令'; s.cmdlog.append(c)
+            return 'timer check, DIAGNOSTIC BUILD, bench without props only\r\nactive 27 (max 31), list checks 12345, list ok\r\nlast second: 900 timer calls, 500 checks, 99 cycles in total, longest ever 9 cycles\r\nUSB unplugged while still open: %d times, longest wait 38 s\r\n' % s.kept
         assert c in ('ls /fs/microsd', 'free', 'dmesg') or c.startswith('cat /fs/microsd/fault_'), '发了不该发的命令 ' + c; s.cmdlog.append(c)
         return {'l': '/fs/microsd:\n params\n log/\n ' + '\n '.join(s.files), 'f': '                   total       used       free    largest  nused  nfree\n        Umem:     373744     300000      58000      43000    900     30', 'd': '\n'.join(s.cons)[-1500:], 'c': 'HARD FAULT r0: 0 bfar: 0'}[c[0]].replace('\n', '\r\n') + '\r\n'
     def feednsh(s, b):
         for x in b:
-            if s.hold: s.hold = 0; s.term += b'\r\nnsh> '; continue        # listener 收到任何键就结束
+            assert not s.hold, 'sleep 时不该再发东西'
             if x != 13: s.line += bytes([x]); continue
             c, s.line = s.line.decode(), b''; s.term += c.encode() + b'\r\n'
-            if c == 'listener sensor_accel -r 10 -n 200': s.hold = time.time() + 3; s.holdn += 1; continue      # 真的约 20 秒，这里缩短，好测到重发
+            if c == 'sleep 40': s.hold = time.time() + 3; s.holdn += 1; continue      # 真的 40 秒，这里缩短，好测到重发
             if c and c != 'exit': s.term += s.text(c).encode()
             s.term += b'nsh> \x1b[K'
     def feed(s, b):
@@ -65,7 +69,7 @@ class FC:
         s.sh += x
         while '\n' in s.sh:
             c, s.sh = s.sh.split('\n', 1); s.shout += c + '\r\n'
-            if c in ('ls /fs/microsd', 'free') or c.startswith('cat'): s.shout += s.text(c) + 'nsh> \x1b[K'; continue
+            if c in ('ls /fs/microsd', 'free', 'hardfault_log timers') or c.startswith('cat'): s.shout += s.text(c) + 'nsh> \x1b[K'; continue
             if c: assert c in ('dmesg', 'uavcan status'), '发了不该发的命令 ' + c; s.cmdlog.append(c)
             if c and not s.o['shell']: s.shout += 'nsh: %s: command not found\r\n' % c
             elif c == 'dmesg': s.shout += ('\n'.join(s.cons)[-1500:] + '\n').replace('\n', '\r\n')
@@ -87,7 +91,7 @@ class FC:
             assert m.param1 == 0 and round(m.param2) == 21196, '网页绝不能解锁'; s.cmds.append((time.time(), 400, 0, 0)); s.o['armed'] = False
             return s.send(mv.MAVLink_command_ack_message(400, 0))
         assert m.command in (310, 512), '网页发了不该发的命令 %d' % m.command
-        if m.command == 512: return s.send(mv.MAVLink_autopilot_version_message(0, 0, 0, 0, 0, [0xae, 0x31, 0x44, 0xca, 0x23, 0x99, 0, 0][::1], [0] * 8, [0] * 8, 0, 0, 0))
+        if m.command == 512: return s.send(mv.MAVLink_autopilot_version_message(0, 0, 0, 0, 0, list(bytes.fromhex(s.o['ver'] + '80010200')[::-1]) if s.o['ver'] != '9923ca44' else [0xae, 0x31, 0x44, 0xca, 0x23, 0x99, 0, 0], [0] * 8, [0] * 8, 0, 0, 0))
         n = int(m.param5 + .5); now = time.time(); s.cmds.append((now, n, m.param1, m.param2))
         ok = not s.o['armed'] and not s.o['deny'] and 1 <= n <= 4
         if ok:
@@ -126,6 +130,5 @@ class FC:
                 s.out += s.raw(30, os.urandom(28), 39)        # 网页不认识的消息，要能跳过
         if s.nsh:
             if s.hold and now > s.hold: s.hold = 0; s.term += b'\r\nnsh> \x1b[K'
-            elif s.hold: s.term += b'\r\nTOPIC: sensor_accel instance 0 #1\r\n    timestamp: %d (0.001 seconds ago)\r\n' % int((now - s.boot) * 1e6)
             b, s.term = s.term, b''; return b
         b, s.out = s.out, b''; return b

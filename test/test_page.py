@@ -152,28 +152,33 @@ async def proplock(b):                                       # 带桨运转锁�
         assert (await d.value).suggested_filename.startswith('web_prop_20')
 # ---- USB 插拔 ----
 async def pull(s, n, early=False):                           # 第 n 轮：按提示拔、插
-    await s.see('第 %d/8 轮：请拔掉 USB' % n, 40); await asyncio.sleep(3.3 if n == 2 else .5); s.fc.unplug(); await s.p.evaluate('window.__out=1;__gone()'); await s.see('先不要插')
+    await s.see('第 %d/8 轮：请' % n, 40); await asyncio.sleep(3.3 if n == 2 else .3); s.fc.unplug(); await s.p.evaluate('window.__out=1;__gone()'); await s.see('先不要插')
     if early: await s.p.evaluate('window.__out=0'); return
     await s.see('请插回 USB', 30); await asyncio.sleep(.5); await s.p.evaluate('window.__out=0')
 FAST = None
 def fast():                                                  # 等待时间缩短到 3 秒，其余不变
     global FAST
     if not FAST:
-        d = tempfile.mkdtemp(); t = open(ROOT + '/index.html', encoding='utf-8').read(); assert 'WAIT_SH=24,WAIT_MAV=8' in t
-        open(d + '/index.html', 'w').write(t.replace('WAIT_SH=24,WAIT_MAV=8', 'WAIT_SH=3,WAIT_MAV=2')); FAST = 'file://' + d + '/index.html'
+        d = tempfile.mkdtemp(); t = open(ROOT + '/index.html', encoding='utf-8').read(); assert 'SLEEP_S=40,LEFT_MIN=6,WAIT_PLUS=5,WAIT_MAV=8' in t
+        open(d + '/index.html', 'w').write(t.replace('SLEEP_S=40,LEFT_MIN=6,WAIT_PLUS=5,WAIT_MAV=8', 'SLEEP_S=3,LEFT_MIN=.3,WAIT_PLUS=1,WAIT_MAV=2')); FAST = 'file://' + d + '/index.html'
     return FAST
 async def usb(b):
-    async with S(b, test='3', url=fast()) as s:
+    async with S(b, test='3', url=fast(), ver='511344ea') as s:
         await s.key('Enter')
         for n in range(1, 9): await pull(s, n, n == 4)
-        await s.see('测试结束', 40); await s.p.screenshot(path='/tmp/shot_usb2.png', full_page=True); q = await s.p.inner_text('#body'); assert '正常，8 轮都没有崩溃' in q and '第 2 轮后、第 3 轮后、第 4 轮后' in q and '57 → 57' in q, q
+        await s.see('测试结束', 40); await s.p.screenshot(path='/tmp/shot_usb2.png', full_page=True); q = await s.p.inner_text('#body'); assert '8 轮都没有崩溃，正常' in q and '起作用：6 次，最长等了 38 秒' in q and '57 → 57' in q, q
         assert s.fc.heldpull == 6 and s.fc.holdn > 6 and not s.fc.cmds and not s.fc.writes, (s.fc.heldpull, s.fc.holdn)
         async with s.p.expect_download() as d: await s.key('s')
-        assert (await d.value).suggested_filename.startswith('web_usb_20')
+        x = await d.value; t = open(await x.path(), encoding='utf-8').read(); assert x.suggested_filename.startswith('web_usb_20') and '飞控固件 511344ea' in t and t.count('still open:') == 2 and s.fc.cmdlog.count('cat /proc/uptime') == 9, s.fc.cmdlog
+async def usbguard(b):                                       # 诊断版报保护一次都没起作用：不能算正常；普通固件不发诊断命令
+    async with S(b, test='3', url=fast(), ver='511344ea', guard=False) as s:
+        await s.key('Enter')
+        for n in range(1, 9): await pull(s, n)
+        await s.see('测试结束', 40); q = await s.p.inner_text('#body'); assert '但保护只起作用 0 次，应该有 6 次' in q and '正常' not in q, q
 async def usbcrash(b):                                       # 第 2 次拔线后崩溃：读出记录，停下；下次打开不再当成新的
     async with S(b, test='3', url=fast(), crash=2) as s:
         await s.key('Enter'); await pull(s, 1); await pull(s, 2); await s.see('测试结束', 40); q = await s.p.inner_text('#body'); assert '飞控崩溃过：fault_2027' in q and '动力电先不要断' in q, q
-        assert any(c.startswith('cat /fs/microsd/fault_2027') for c in s.fc.cmdlog); await s.key('Delete'); await s.see('没有上传'); assert '拔下 5 秒再插回' in await s.p.inner_text('#body'); s.fc.unplug(); await s.key('Enter'); await s.menu('3'); await s.key('Enter'); await s.see('第 1/8 轮：请拔掉', 40)
+        assert any(c.startswith('cat /fs/microsd/fault_2027') for c in s.fc.cmdlog); await s.key('Delete'); await s.see('没有上传'); assert '拔下 5 秒再插回' in await s.p.inner_text('#body'); s.fc.unplug(); await s.key('Enter'); await s.menu('3'); await s.key('Enter'); await s.see('第 1/8 轮：请', 40)
         s.fc.files.append('fault_2027_01_02_17_00_00.log'); await s.key('Escape'); await s.see('测试结束'); await s.key('Delete'); await s.see('没有上传'); await s.key('Enter'); await s.menu('3'); await s.key('Enter'); await s.see('测试结束', 40); assert '崩溃过：fault_2027_01_02_17' in await s.p.inner_text('#body')
 async def usbreboot(b):                                      # 重启了但没有记录；没有动力电；解锁
     async with S(b, test='3', url=fast(), reboot=3, armed=True) as s:
@@ -231,7 +236,7 @@ async def update(b):                                          # 网址方式：�
         open(d + '/version.json', 'w').write('{"version":"9.9.9"}'); await p.reload(); await w('下载失败')        # 网页还是旧的：版本对不上，不换
         open(d + '/index.html', 'w').write(cur.replace("VER='" + V, "VER='9.9.9")); await p.reload(); await w('v9.9.9（最新'); await cx.set_offline(True); await p.reload(); await w('9.9.9（没有网络')
     finally: sv.shutdown(); await cx.close()
-ALL = [full, space, button, hidden, blur, crash, frozen, unplug, rpm, rpmbad, brake, brakebad, brakespace, brakeauto, brakeusb, brakestuck, brakestall, brakepre, gps, propstop, propidle, proplock, usb, usbcrash, usbreboot, armed0, armed1, nopower, nostart, wrong, deny, mute, cancel, hold, noport, upload, update]
+ALL = [full, space, button, hidden, blur, crash, frozen, unplug, rpm, rpmbad, brake, brakebad, brakespace, brakeauto, brakeusb, brakestuck, brakestall, brakepre, gps, propstop, propidle, proplock, usb, usbguard, usbcrash, usbreboot, armed0, armed1, nopower, nostart, wrong, deny, mute, cancel, hold, noport, upload, update]
 async def main():
     bad = 0; sem = asyncio.Semaphore(8); pick = [f for f in ALL if len(sys.argv) < 2 or f.__name__ in sys.argv[1:]]
     async with async_playwright() as pw:
