@@ -139,7 +139,10 @@ async def propstop(b):                                       # 不装桨的测�
 async def propidle(b):                                       # 解锁测试：怠速时发现桨，紧急上锁
     async with BK(b, props=[3]) as s: await begin(s); s.fc.o['armed'] = True; await s.see('像是装了桨', 10); assert not s.fc.o['armed'] and '像是装了桨：电机 3' in await s.p.evaluate("document.getElementById('log').textContent"); assert s.fc.cmds[-1][1] == 400; await s.key('Escape'); await s.see('测试结束')
 async def proplock(b):                                       # 带桨运转锁着；去掉锁以后，单独确认、默认 1000、最高 1500、不做无桨检测
-    async with S(b) as s: await s.key('Escape'); await s.see('选一个测试'); await s.key('4'); await s.see('现在不能用'); await s.key('Enter'); await s.see('选一个测试'); assert not s.fc.cmds
+    async with S(b) as s:
+        G = "()=>[1,2].map(m=>document.getElementById('bug'+m).getAttribute('transform')+document.getElementById('nd'+m).style.transform)"
+        for v in ('1000', '1500', '2000'): await s.p.check('#opt input[value="%s"]' % v); assert await s.p.evaluate(G) == ['rotate(45 100 100)rotate(0deg)', 'rotate(-45 100 100)rotate(0deg)'], await s.p.evaluate(G)      # 目标固定在 45°，0 转竖直
+        await s.key('Escape'); await s.see('选一个测试'); await s.key('4'); await s.see('现在不能用'); await s.key('Enter'); await s.see('选一个测试'); assert not s.fc.cmds
     t = open(ROOT + '/index.html', encoding='utf-8').read(); i = t.index("const PROP_LOCK='"); j = t.index("';", i); d = tempfile.mkdtemp(); open(d + '/index.html', 'w').write(t[:i] + "const PROP_LOCK='" + t[j:])
     async with S(b, test='4', url='file://' + d + '/index.html', props=[1, 2, 3, 4], ec=(1, 8191), esc=(700, 7500)) as s:
         assert await s.p.eval_on_selector_all('input[name=lv]', 'a=>a.map(x=>x.value+x.checked)') == ['1000true', '1500false']; await s.p.check('input[name=lv][value="1500"]'); await s.p.screenshot(path='/tmp/shot_prop3.png', full_page=True)
